@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 class AppState:
     def __init__(self, vault, audit, ff: ffmpeg_util.TrustedFFmpeg):
         self.vault, self.audit, self.ff = vault, audit, ff
+        self.notices: list[str] = []
+        self._notice_lock = threading.Lock()
         self.s = Settings(SETTINGS_FILE, mac_fn=vault.settings_mac)
         if self.s.tampered:
             audit.append("settings_tampered", action="defaults_restored")
@@ -34,6 +36,9 @@ class AppState:
             self.s.save()
 
         root = self.s.recordings_dir
+        if self.s.rejected_dir:
+            audit.append("evidence_dir_unavailable", action="using default folder")
+            self.notice(f"Evidence folder {self.s.rejected_dir} is not available - using {root} instead.")
         marker = root / ".pgvault"
         ours = marker.exists() or not any(root.iterdir())
         if ours:
@@ -55,8 +60,6 @@ class AppState:
         self.alarms = AlarmOutputs(self.s)
         self.events.listeners.append(self.alarms.on_event)
         self.engine = Engine(self.s, self.src, self.zones, self.events)
-        self.notices: list[str] = []
-        self._notice_lock = threading.Lock()
         self._stop = threading.Event()
         guard.set_block_callback(self._on_guard_block)
         self._blocked_logged = 0

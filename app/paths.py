@@ -73,7 +73,9 @@ RUNNING_MARKER = DATA_DIR / ".running"
 
 MODEL_DIRS = [BUNDLE_DIR / "models", DATA_DIR / "models"]
 
-DEFAULT_RECORDINGS_DIR = Path.home() / "Videos" / "PlantGuard Evidence"
+# Evidence stays under %LOCALAPPDATA% by default: always a local disk, never redirected to
+# OneDrive / a network share (unlike Videos on managed PCs), and already restricted to this user.
+DEFAULT_RECORDINGS_DIR = DATA_DIR / "Evidence"
 EVENTS_DB = DATA_DIR / "events.pgdb"     # encrypted SQLite image of all safety events
 ZONES_FILE = DATA_DIR / "zones.pgz"     # encrypted zone / rule configuration
 RETRAIN_DIR = DATA_DIR / "retrain"     # encrypted frames flagged for model retraining

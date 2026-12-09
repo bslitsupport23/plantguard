@@ -239,6 +239,19 @@ class Settings:
 
     @property
     def recordings_dir(self) -> Path:
+        """The evidence folder. If the configured folder cannot be created (deleted drive,
+        redirected or missing Videos folder, no permission) fall back to the safe default."""
         p = Path(self.get("recordings_dir"))
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except OSError:
+            fallback = Path(DEFAULTS["recordings_dir"])
+            if p == fallback:
+                raise
+            with self._lock:
+                self.rejected_dir = str(p)
+                self._data["recordings_dir"] = str(fallback)
+            self.save()
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback

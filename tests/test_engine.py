@@ -328,6 +328,17 @@ class LanPolicyTest(unittest.TestCase):
         s.update({"rtsp_url": "rtsp://192.168.10.20/stream", "source_type": "rtsp"})
         self.assertEqual(lan.allowed_hosts(s), {"192.168.10.20"})
 
+    def test_unusable_evidence_folder_falls_back(self):
+        from app.config import DEFAULTS as D, Settings
+        s = Settings(Path(TMP_ROOT) / "settings-dir.json")
+        blocker = Path(TMP_ROOT) / "not-a-folder"
+        blocker.write_text("x")                       # a FILE where the folder should be -> mkdir fails
+        s._data["recordings_dir"] = str(blocker / "Evidence")
+        got = s.recordings_dir
+        self.assertEqual(str(got), D["recordings_dir"])
+        self.assertTrue(got.is_dir())
+        self.assertEqual(s.rejected_dir, str(blocker / "Evidence"))
+
     def test_guard_allows_only_lan_camera(self):
         code = textwrap.dedent(r"""
             import sys, socket
