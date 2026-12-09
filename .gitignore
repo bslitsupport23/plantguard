@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+
+# fetched on the build server, never committed
+models/
+
+# never commit local tool settings or app data
+.claude/
+data/
+*.mrv
+*.mrdb
+*.mrkey
+*.log
+
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+app/_build.py
+version_info.txt
+release_notes.md
+
+# training artefacts (never commit datasets or plant images)
+datasets/
+YOLOX_outputs/
+*.pth

@@ -1,0 +1,504 @@
+"""Safety events: de-duplication, evidence and the encrypted event database.
+
+For every new event:
+  * snapshot   annotated JPEG (box + label) and the clean frame (for retraining)
+  * clip       pre-roll (from the in-memory ring buffer) + post-roll, encoded
+               by the trusted ffmpeg straight into an encrypted file - the
+               plain video never touches the disk
+  * database   in-memory SQLite, persisted only as an encrypted image
+  * audit      one line in the hash-chained audit log
+  * alarm      callback to the alarm outputs (UI banner, siren, relay)
+
+Evidence files live in <evidence dir>/<random event id>.<part>.pgv - names
+reveal nothing about time or type.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import sqlite3
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .engine.rules import EVENT_TYPES, Finding, category, default_severity, label
+from .ffmpeg_util import LOCAL_ONLY
+from .security import crypto, shred
+
+log = logging.getLogger(__name__)
+KIND_DB = "events"
+SEV_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+_COLUMNS = ("id", "ts", "type", "label", "category", "severity", "zone_id", "zone_name", "track_id",
+            "confidence", "detail", "box", "has_snap", "has_clip", "clip_id", "status", "comment",
+            "acted_at", "camera")
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY, ts REAL NOT NULL, type TEXT NOT NULL, label TEXT, category TEXT, severity TEXT,
+    zone_id TEXT, zone_name TEXT, track_id INTEGER, confidence REAL, detail TEXT, box TEXT,
+    has_snap INTEGER DEFAULT 0, has_clip INTEGER DEFAULT 0, clip_id TEXT, status TEXT DEFAULT 'new',
+    comment TEXT DEFAULT '', acted_at REAL, camera TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS stats (day TEXT, metric TEXT, value REAL, PRIMARY KEY (day, metric));
+"""
+
+
+@dataclass
+class Event:
+    id: str
+    ts: float
+    type: str
+    label: str
+    category: str
+    severity: str
+    zone_id: str
+    zone_name: str
+    track_id: int | None
+    confidence: float
+    detail: str
+    box: str
+    has_snap: bool
+    has_clip: bool
+    clip_id: str
+    status: str
+    comment: str
+    acted_at: float | None
+    camera: str
+
+    @property
+    def stamp(self) -> str:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.ts))
+
+    @property
+    def rank(self) -> int:
+        return SEV_RANK.get(self.severity, 1)
+
+
+class EventDB:
+    def __init__(self, path: Path | None, kek: bytes | None):
+        self.path = Path(path) if path else None
+        self._kek = kek
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.db.execute("PRAGMA temp_store=MEMORY")
+        self.load_error: str | None = None
+        self.dirty = False
+        self._load()
+        self.db.executescript(_SCHEMA)
+
+    def _load(self):
+        if not self.path:
+            return
+        for p in (self.path, self.path.with_suffix(".bak")):
+            if not p.exists():
+                continue
+            try:
+                blob = crypto.read_encrypted_file(p, self._kek, KIND_DB)
+            except crypto.IntegrityError as e:
+                self.load_error = f"{p.name}: {e}"
+                continue
+            if hasattr(self.db, "deserialize") and blob[:16] == b"SQLite format 3\x00":
+                self.db.deserialize(blob)
+            else:
+                self.db.executescript(blob.decode("utf-8"))
+            self.db.execute("PRAGMA temp_store=MEMORY")
+            if p != self.path:
+                self.load_error = "event database was damaged - restored the previous copy"
+            return
+
+    def save(self):
+        if not self.path:
+            return
+        with self._lock:
+            blob = self.db.serialize() if hasattr(self.db, "serialize") else \
+                "\n".join(self.db.iterdump()).encode("utf-8")
+            self.dirty = False
+        if self.path.exists():
+            try:
+                os.replace(self.path, self.path.with_suffix(".bak"))
+            except OSError:
+                pass
+        crypto.write_encrypted_file(self.path, self._kek, blob, KIND_DB)
+
+    def insert(self, e: Event):
+        with self._lock:
+            vals = [getattr(e, c) for c in _COLUMNS]
+            self.db.execute(f"INSERT OR REPLACE INTO events ({','.join(_COLUMNS)}) VALUES "
+                            f"({','.join('?' * len(_COLUMNS))})", vals)
+            self.dirty = True
+
+    def update(self, eid: str, **fields):
+        if not fields:
+            return
+        with self._lock:
+            cols = ", ".join(f"{k}=?" for k in fields if k in _COLUMNS)
+            self.db.execute(f"UPDATE events SET {cols} WHERE id=?",
+                            [v for k, v in fields.items() if k in _COLUMNS] + [eid])
+            self.dirty = True
+
+    def delete(self, eid: str):
+        with self._lock:
+            self.db.execute("DELETE FROM events WHERE id=?", (eid,))
+            self.dirty = True
+
+    def _rows(self, where: str = "", params=(), limit: int | None = None) -> list[Event]:
+        sql = f"SELECT {', '.join(_COLUMNS)} FROM events {where} ORDER BY ts DESC"
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        with self._lock:
+            rows = self.db.execute(sql, params).fetchall()
+        out = []
+        for r in rows:
+            d = dict(zip(_COLUMNS, r))
+            d["has_snap"], d["has_clip"] = bool(d["has_snap"]), bool(d["has_clip"])
+            out.append(Event(**d))
+        return out
+
+    def get(self, eid: str) -> Event | None:
+        r = self._rows("WHERE id=?", (eid,))
+        return r[0] if r else None
+
+    def query(self, since: float = 0.0, until: float | None = None, category: str = "", severity: str = "",
+              status: str = "", text: str = "", limit: int = 2000) -> list[Event]:
+        cond, params = ["ts >= ?"], [since]
+        if until:
+            cond.append("ts < ?")
+            params.append(until)
+        if category:
+            cond.append("category = ?")
+            params.append(category)
+        if severity:
+            cond.append("severity = ?")
+            params.append(severity)
+        if status:
+            cond.append("status = ?")
+            params.append(status)
+        if text:
+            cond.append("(label LIKE ? OR zone_name LIKE ? OR comment LIKE ? OR detail LIKE ?)")
+            params += [f"%{text}%"] * 4
+        return self._rows("WHERE " + " AND ".join(cond), params, limit)
+
+    def older_than(self, ts: float) -> list[Event]:
+        return self._rows("WHERE ts < ?", (ts,))
+
+    def add_stat(self, day: str, metric: str, value: float):
+        with self._lock:
+            self.db.execute("INSERT INTO stats(day, metric, value) VALUES (?,?,?) "
+                            "ON CONFLICT(day, metric) DO UPDATE SET value = value + excluded.value",
+                            (day, metric, value))
+            self.dirty = True
+
+    def stats(self, since_day: str) -> dict[str, dict[str, float]]:
+        with self._lock:
+            rows = self.db.execute("SELECT day, metric, value FROM stats WHERE day >= ?", (since_day,)).fetchall()
+        out: dict[str, dict[str, float]] = {}
+        for d, m, v in rows:
+            out.setdefault(d, {})[m] = v
+        return out
+
+
+class EvidenceStore:
+    def __init__(self, root: Path, kek: bytes):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._kek = kek
+
+    def path(self, eid: str, part: str) -> Path:
+        return self.root / f"{eid}.{part}.pgv"
+
+    def put(self, eid: str, part: str, data: bytes):
+        crypto.write_encrypted_file(self.path(eid, part), self._kek, data, f"{part}:{eid}")
+
+    def get(self, eid: str, part: str) -> bytes | None:
+        p = self.path(eid, part)
+        if not p.exists():
+            return None
+        return crypto.read_encrypted_file(p, self._kek, f"{part}:{eid}")
+
+    def writer(self, eid: str, part: str) -> crypto.EncryptedWriter:
+        return crypto.EncryptedWriter(self.path(eid, part), self._kek, f"{part}:{eid}")
+
+    def decrypt_to(self, eid: str, part: str, out: Path):
+        reader = crypto.EncryptedReader(self.path(eid, part), self._kek, f"{part}:{eid}")
+        with open(out, "wb") as f:
+            for chunk in reader.chunks(allow_truncated=True):
+                f.write(chunk)
+
+    def remove(self, eid: str):
+        for part in ("snap", "raw", "clip"):
+            p = self.path(eid, part)
+            if p.exists():
+                shred.shred_file(p)
+
+    def size_bytes(self) -> int:
+        return sum(p.stat().st_size for p in self.root.glob("*.pgv"))
+
+
+SEV_COLOR = {"low": (80, 200, 255), "medium": (0, 200, 255), "high": (0, 120, 255), "critical": (0, 0, 255)}
+
+
+def annotate(frame: np.ndarray, box, text: str, severity: str) -> np.ndarray:
+    img = frame.copy()
+    color = SEV_COLOR.get(severity, (0, 0, 255))
+    if box:
+        x1, y1, x2, y2 = [int(v) for v in box]
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, 3)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    cv2.rectangle(img, (0, 0), (img.shape[1], 34), (0, 0, 0), -1)
+    cv2.putText(img, f"{stamp}  {text}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
+    return img
+
+
+class _ClipJob(threading.Thread):
+    """Pre-roll + post-roll JPEG frames -> ffmpeg (fragmented MP4 on stdout) -> encrypted file."""
+
+    def __init__(self, mgr, eid: str, t_event: float):
+        super().__init__(daemon=True, name=f"Clip-{eid[:6]}")
+        self.mgr, self.eid, self.t_event = mgr, eid, t_event
+        s = mgr.s
+        self.t_end = t_event + float(s["postroll_seconds"])
+        self.frames = list(mgr.ring.since(t_event - float(s["preroll_seconds"])))
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+
+    def feed(self, item):
+        with self._lock:
+            if item[0] <= self.t_end:
+                self.frames.append(item)
+
+    def covers(self, t: float) -> bool:
+        return not self._done.is_set() and t <= self.t_end - 2.0
+
+    def run(self):
+        self.mgr.ring.subscribe(self.feed)
+        try:
+            while time.time() < self.t_end + 0.5 and not self.mgr.stopping:
+                time.sleep(0.2)
+        finally:
+            self.mgr.ring.unsubscribe(self.feed)
+            self._done.set()
+        with self._lock:
+            frames = sorted({t: j for t, j in self.frames}.items())   # de-dup by timestamp
+        if len(frames) < 3:
+            return
+        try:
+            ok = self._encode(frames)
+        except Exception:
+            log.exception("clip encode failed")
+            ok = False
+        self.mgr._clip_finished(self.eid, ok)
+
+    def _encode(self, frames) -> bool:
+        ff = self.mgr.ff
+        if ff is None or not ff.ok:
+            return False
+        fps = float(self.mgr.ring.fps)
+        args = LOCAL_ONLY + ["-f", "image2pipe", "-framerate", f"{fps:g}", "-c:v", "mjpeg", "-i", "pipe:0",
+                             "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(int(self.mgr.s["video_crf"])),
+                             "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                             "-f", "mp4", "pipe:1"]
+        proc = ff.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        writer = self.mgr.evidence.writer(self.eid, "clip")
+
+        def pump():
+            try:
+                for block in iter(lambda: proc.stdout.read(1 << 16), b""):
+                    writer.write(block)
+            except Exception:
+                log.exception("clip pump failed")
+        th = threading.Thread(target=pump, daemon=True)
+        th.start()
+        try:
+            for _t, jpg in frames:
+                proc.stdin.write(jpg)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        code = proc.wait(timeout=120)
+        th.join(timeout=30)
+        if code == 0:
+            writer.close()
+            return True
+        writer.abort()
+        shred.shred_file(self.mgr.evidence.path(self.eid, "clip"))
+        return False
+
+
+class EventManager:
+    def __init__(self, settings, db: EventDB, evidence: EvidenceStore | None, ring, ff, audit,
+                 camera_name: str = ""):
+        self.s, self.db, self.evidence, self.ring, self.ff, self.audit = settings, db, evidence, ring, ff, audit
+        self.camera = camera_name
+        self._last: dict[str, float] = {}
+        self._lock = threading.Lock()
+        self._jobs: list[_ClipJob] = []
+        self.listeners: list = []          # cb(Event)
+        self.recent: list[Event] = []      # newest first, for the live banner
+        self.stopping = False
+        self._saver = threading.Thread(target=self._save_loop, daemon=True, name="EventSaver")
+        self._saver.start()
+
+    # ------------------------------------------------------------ intake
+    def submit(self, findings: list[Finding], frame: np.ndarray | None, now: float):
+        cool = float(self.s["alert_cooldown_seconds"])
+        for f in findings:
+            if f.type not in EVENT_TYPES:
+                continue
+            with self._lock:
+                # zone-level de-dup as well, so one person walking around does not
+                # generate one alert per tracker id switch
+                keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id else [])
+                if any(now - self._last.get(k, -1e9) < cool for k in keys):
+                    continue
+                for k in keys:
+                    self._last[k] = now
+            self._create(f, frame, now)
+
+    def _create(self, f: Finding, frame, now):
+        eid = secrets.token_hex(8)
+        sev = f.severity or default_severity(f.type)
+        lab = label(f.type)
+        has_snap = False
+        if frame is not None and self.evidence is not None:
+            try:
+                ann = annotate(frame, f.box, f"{lab}{' - ' + f.zone_name if f.zone_name else ''}", sev)
+                ok1, snap = cv2.imencode(".jpg", ann, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                ok2, raw = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                if ok1:
+                    self.evidence.put(eid, "snap", snap.tobytes())
+                    has_snap = True
+                if ok2:
+                    self.evidence.put(eid, "raw", raw.tobytes())
+            except Exception:
+                log.exception("snapshot failed")
+        clip_id = ""
+        if frame is not None and self.evidence is not None and self.s["save_clips"]:
+            with self._lock:
+                self._jobs = [j for j in self._jobs if j.is_alive()]
+                job = next((j for j in self._jobs if j.covers(now)), None)
+                if job is None:
+                    job = _ClipJob(self, eid, now)
+                    self._jobs.append(job)
+                    job.start()
+                clip_id = job.eid
+        box = ",".join(f"{v:.0f}" for v in f.box) if f.box else ""
+        e = Event(id=eid, ts=now, type=f.type, label=lab, category=category(f.type), severity=sev,
+                  zone_id=f.zone_id, zone_name=f.zone_name, track_id=f.track_id, confidence=round(f.conf, 3),
+                  detail=f.detail, box=box, has_snap=has_snap, has_clip=False, clip_id=clip_id, status="new",
+                  comment="", acted_at=None, camera=self.camera)
+        self.db.insert(e)
+        if self.audit:
+            self.audit.append("safety_event", event=eid, type=f.type, severity=sev, zone=f.zone_id)
+        with self._lock:
+            self.recent.insert(0, e)
+            del self.recent[50:]
+        log.info("EVENT %s %s %s %s", sev.upper(), f.type, f.zone_name, f.detail)
+        for cb in list(self.listeners):
+            try:
+                cb(e)
+            except Exception:
+                log.exception("event listener failed")
+
+    def _clip_finished(self, eid: str, ok: bool):
+        if ok:
+            self.db.update(eid, has_clip=1)
+            with self._lock:
+                for e in self.recent:
+                    if e.id == eid:
+                        e.has_clip = True
+
+    def clip_ready(self, e: Event) -> bool:
+        if not e.clip_id:
+            return False
+        if e.clip_id == e.id:
+            fresh = self.db.get(e.id)
+            return bool(fresh and fresh.has_clip)
+        owner = self.db.get(e.clip_id)
+        return bool(owner and owner.has_clip)
+
+    def active_tracks(self, window: float = 15.0) -> list[tuple[int, str]]:
+        now = time.time()
+        with self._lock:
+            return [(e.track_id, e.type) for e in self.recent
+                    if e.track_id is not None and now - e.ts < window and e.status == "new"]
+
+    def active_alarms(self, window: float = 30.0, min_rank: int = 2) -> list[Event]:
+        now = time.time()
+        with self._lock:
+            return [e for e in self.recent if now - e.ts < window and e.status == "new" and e.rank >= min_rank]
+
+    # ------------------------------------------------------------ actions
+    def set_status(self, eid: str, status: str, comment: str | None = None):
+        fields = {"status": status, "acted_at": time.time()}
+        if comment is not None:
+            fields["comment"] = comment
+        self.db.update(eid, **fields)
+        with self._lock:
+            for e in self.recent:
+                if e.id == eid:
+                    e.status = status
+        if self.audit:
+            self.audit.append("event_" + status, event=eid)
+
+    def acknowledge_all(self):
+        with self._lock:
+            ids = [e.id for e in self.recent if e.status == "new"]
+        for eid in ids:
+            self.set_status(eid, "ack")
+
+    def delete(self, eid: str):
+        if self.evidence:
+            self.evidence.remove(eid)
+        self.db.delete(eid)
+        if self.audit:
+            self.audit.append("event_deleted", event=eid)
+
+    # ------------------------------------------------------------ housekeeping
+    def _save_loop(self):
+        while not self.stopping:
+            time.sleep(5)
+            if self.db.dirty:
+                try:
+                    self.db.save()
+                except Exception:
+                    log.exception("event db save failed")
+
+    def retention(self):
+        """Delete events past the retention period, then oldest first above the storage cap."""
+        days = int(self.s["delete_after_days"])
+        removed = 0
+        if days > 0:
+            for e in self.db.older_than(time.time() - days * 86400):
+                self.delete(e.id)
+                removed += 1
+        cap = float(self.s["max_storage_gb"]) * 1e9
+        if self.evidence and cap > 0:
+            size = self.evidence.size_bytes()
+            if size > cap:
+                for e in reversed(self.db.query(limit=100000)):
+                    if size <= cap * 0.9:
+                        break
+                    before = sum(self.evidence.path(e.id, p).stat().st_size
+                                 for p in ("snap", "raw", "clip") if self.evidence.path(e.id, p).exists())
+                    self.delete(e.id)
+                    size -= before
+                    removed += 1
+        if removed and self.audit:
+            self.audit.append("retention_cleanup", removed=removed)
+        return removed
+
+    def stop(self):
+        self.stopping = True
+        for j in list(self._jobs):
+            j.join(timeout=20)
+        try:
+            self.db.save()
+        except Exception:
+            log.exception("final event db save failed")

@@ -1,0 +1,14 @@
+helmet
+no_helmet
+vest
+no_vest
+goggles
+face_shield
+gloves
+no_gloves
+mask
+ear_protection
+fire_suit
+harness
+safety_shoes
+person

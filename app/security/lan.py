@@ -1,0 +1,102 @@
+"""LAN-only network policy.
+
+PlantGuard must read an IP camera over RTSP, so - unlike Meeting Recorder -
+it cannot block every socket. The policy is instead:
+
+  * a camera / relay address must be a literal private IPv4 address
+    (10/8, 172.16/12, 192.168/16) - never a host name (no DNS), never a public
+    address, never loopback tricks such as 0.0.0.0
+  * only rtsp:// URLs are accepted for cameras
+  * the in-process guard lets sockets connect ONLY to those addresses, and the
+    optional Windows Firewall rule blocks every other remote address at OS level
+
+stdlib only: imported by the guard before any third-party module.
+"""
+from __future__ import annotations
+
+import ipaddress
+from urllib.parse import urlsplit
+
+_PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def is_private_ipv4(host: str) -> bool:
+    try:
+        ip = ipaddress.IPv4Address(str(host).strip())
+    except (ipaddress.AddressValueError, ValueError):
+        return False
+    return any(ip in n for n in _PRIVATE)
+
+
+def parse_rtsp(url: str) -> tuple[str, int]:
+    """Return (ip, port) or raise ValueError with a user-readable reason."""
+    raw = (url or "").strip()
+    if not raw:
+        raise ValueError("Enter the camera's RTSP address.")
+    if any(c in raw for c in "\r\n\t \"'<>|"):
+        raise ValueError("The address contains characters that are not allowed.")
+    parts = urlsplit(raw)
+    if parts.scheme.lower() != "rtsp":
+        raise ValueError("Only rtsp:// camera addresses are allowed.")
+    host = parts.hostname or ""
+    if not is_private_ipv4(host):
+        raise ValueError("The camera must be on the plant LAN: use its private IP address "
+                         "(10.x, 172.16-31.x or 192.168.x) - host names and internet addresses are blocked.")
+    try:
+        port = parts.port or 554
+    except ValueError:
+        raise ValueError("Invalid port number.") from None
+    return host, int(port)
+
+
+def rtsp_problem(url: str) -> str | None:
+    try:
+        parse_rtsp(url)
+        return None
+    except ValueError as e:
+        return str(e)
+
+
+def redact(url: str) -> str:
+    """rtsp://user:pass@ip/... -> rtsp://***@ip/... (for logs and the UI)."""
+    try:
+        p = urlsplit(url)
+        if p.username or p.password:
+            host = p.hostname or ""
+            port = f":{p.port}" if p.port else ""
+            return f"{p.scheme}://***@{host}{port}{p.path}"
+    except ValueError:
+        return "rtsp://(invalid)"
+    return url
+
+
+def allowed_hosts(settings) -> set[str]:
+    """Every remote address the app may talk to, derived from settings."""
+    hosts: set[str] = set()
+    if settings.get("source_type") == "rtsp":
+        try:
+            hosts.add(parse_rtsp(settings.get("rtsp_url", ""))[0])
+        except ValueError:
+            pass
+    if settings.get("relay_type") == "modbus":
+        h = str(settings.get("relay_modbus_host", "")).strip()
+        if is_private_ipv4(h):
+            hosts.add(h)
+    return hosts
+
+
+def complement_ranges(hosts: set[str]) -> str:
+    """IPv4 ranges covering everything EXCEPT the given hosts, in netsh syntax.
+    Used for a firewall block rule (block rules always win over allow rules on
+    Windows, so 'block everything except X' must be expressed as ranges)."""
+    ips = sorted({int(ipaddress.IPv4Address(h)) for h in hosts})
+    ranges = []
+    start = 0
+    for ip in ips:
+        if ip > start:
+            ranges.append((start, ip - 1))
+        start = ip + 1
+    if start <= 0xFFFFFFFF:
+        ranges.append((start, 0xFFFFFFFF))
+    fmt = lambda n: str(ipaddress.IPv4Address(n))  # noqa: E731
+    return ",".join(fmt(a) if a == b else f"{fmt(a)}-{fmt(b)}" for a, b in ranges)
