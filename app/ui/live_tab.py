@@ -113,7 +113,7 @@ class LiveTab(QWidget):
 
     def _refresh_side(self):
         ev = self.app.events
-        recent = ev.recent[:30]
+        recent = [e for e in ev.recent if e.status != "suppressed"][:30]
         if [self.alerts.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.alerts.count())] != \
                 [e.id + e.status for e in recent]:
             self.alerts.clear()

@@ -133,6 +133,8 @@ class AlarmOutputs:
         self.relay = Relay(settings)
 
     def on_event(self, e):
+        if getattr(e, "status", "new") != "new":      # auto-suppressed / review: silent
+            return
         if self.s["alarm_sound"] and e.rank >= SEV_RANK["high"]:
             self.siren.play(e.severity)
         if e.rank >= SEV_RANK.get(str(self.s["relay_min_severity"]), 2):

@@ -18,7 +18,10 @@ from .player import PlayerDialog
 SEV_COL = {"critical": "#dc2626", "high": "#ea580c", "medium": "#ca8a04", "low": "#2563eb"}
 PERIODS = [("Last 24 hours", 86400), ("Last 7 days", 7 * 86400), ("Last 30 days", 30 * 86400),
            ("Last 90 days", 90 * 86400), ("All", 0)]
-STATUS_TXT = {"new": "New", "ack": "Confirmed", "false_alarm": "False alarm"}
+STATUS_TXT = {"new": "New", "ack": "Confirmed", "false_alarm": "False alarm", "review": "Check (no siren)",
+              "suppressed": "Auto-suppressed (learned)"}
+MUTE_CHOICES = [("15 minutes", 900), ("1 hour", 3600), ("4 hours", 4 * 3600), ("Until end of shift (8 h)", 8 * 3600)]
+STATUS_FG = {"new": "#f59e0b", "review": "#f59e0b", "suppressed": "#6b7280", "false_alarm": "#6b7280"}
 
 
 class AlertsTab(QWidget):
@@ -77,19 +80,26 @@ class AlertsTab(QWidget):
         btns = QHBoxLayout()
         self.b_play = QPushButton("▶ Play clip")
         self.b_play.clicked.connect(self._play)
-        self.b_ack = QPushButton("✓ Confirm")
-        self.b_ack.setToolTip("Real violation - acknowledged by the safety officer")
+        self.b_ack = QPushButton("✓ Real alarm")
+        self.b_ack.setToolTip("Real violation - confirmed by the safety officer. PlantGuard also remembers it, so a
+"
+                              "similar real event is never auto-suppressed (use this to undo a wrong suppression).")
         self.b_ack.clicked.connect(lambda: self._status("ack"))
         self.b_false = QPushButton("✗ False alarm")
-        self.b_false.setToolTip("Not a real violation - the frame is kept (encrypted) to retrain the models")
+        self.b_false.setToolTip("Not a real violation. PlantGuard learns it: the same rule at the same place with the
+"
+                                "same look is auto-suppressed from now on. The frame is also kept for retraining.")
         self.b_false.clicked.connect(lambda: self._status("false_alarm"))
+        self.b_mute = QPushButton("Mute…")
+        self.b_mute.setToolTip("Temporarily silence this rule in this zone (e.g. during maintenance or hot work)")
+        self.b_mute.clicked.connect(self._mute)
         self.b_comment = QPushButton("Comment…")
         self.b_comment.clicked.connect(self._comment)
         self.b_export = QPushButton("Export…")
         self.b_export.clicked.connect(self._export)
         self.b_delete = QPushButton("Delete")
         self.b_delete.clicked.connect(self._delete)
-        for b in (self.b_play, self.b_ack, self.b_false, self.b_comment, self.b_export, self.b_delete):
+        for b in (self.b_play, self.b_ack, self.b_false, self.b_mute, self.b_comment, self.b_export, self.b_delete):
             btns.addWidget(b)
             b.setEnabled(False)
         right.addLayout(btns)
@@ -137,12 +147,17 @@ class AlertsTab(QWidget):
                 it = QTableWidgetItem(v)
                 if c == 1:
                     it.setForeground(QColor(SEV_COL.get(e.severity, "#888")))
-                if e.status == "new" and c == 5:
-                    it.setForeground(QColor("#f59e0b"))
+                if c == 5 and e.status in STATUS_FG:
+                    it.setForeground(QColor(STATUS_FG[e.status]))
+                elif e.status == "suppressed" and c != 1:
+                    it.setForeground(QColor("#6b7280"))      # greyed: kept for audit, no alarm
                 self.table.setItem(r, c, it)
         self.table.resizeColumnToContents(0)
-        new = sum(1 for e in self._events if e.status == "new")
-        self._count.setText(f"{len(self._events)} events · {new} not reviewed")
+        new = sum(1 for e in self._events if e.status in ("new", "review"))
+        sup = sum(1 for e in self._events if e.status == "suppressed")
+        nf, nt = self.app.learning.counts()
+        self._count.setText(f"{len(self._events)} events · {new} not reviewed · {sup} auto-suppressed · "
+                            f"learned: {nf} false-alarm pattern(s), {nt} real-alarm pattern(s)")
         if cur:
             self.select(cur.id)
 
@@ -173,7 +188,7 @@ class AlertsTab(QWidget):
     # ------------------------------------------------------------ detail
     def _selected(self):
         e = self.current()
-        for b in (self.b_play, self.b_ack, self.b_false, self.b_comment, self.b_export, self.b_delete):
+        for b in (self.b_play, self.b_ack, self.b_false, self.b_mute, self.b_comment, self.b_export, self.b_delete):
             b.setEnabled(e is not None)
         if e is None:
             return
@@ -203,10 +218,28 @@ class AlertsTab(QWidget):
         e = self.current()
         if not e:
             return
-        self.app.events.set_status(e.id, status)
         if status == "false_alarm":
-            self.app.save_retrain_frame("false_alarm", e.id)
+            learned = self.app.mark_false_alarm(e.id)
+            if learned:
+                self.win.statusBar().showMessage("Learned: this kind of false alarm here will be auto-suppressed.", 6000)
+        else:
+            learned = self.app.mark_real_alarm(e.id)
+            if learned and e.status == "suppressed":
+                self.win.statusBar().showMessage("Learned: similar events here will alarm again.", 6000)
         self.refresh()
+
+    def _mute(self):
+        e = self.current()
+        if not e:
+            return
+        names = [n for n, _s in MUTE_CHOICES]
+        where = e.zone_name or "the whole view"
+        choice, ok = QInputDialog.getItem(self, "Mute rule", f"Silence \"{e.label}\" in {where} for:", names, 1, False)
+        if not ok:
+            return
+        secs = dict(MUTE_CHOICES)[choice]
+        self.app.events.mute(e.type, e.zone_id, secs)
+        self.win.statusBar().showMessage(f"{e.label} muted in {where} for {choice}. Undo: Settings → False-alarm learning.", 8000)
 
     def _comment(self):
         e = self.current()

@@ -27,6 +27,19 @@ Every alert has an encrypted snapshot, an encrypted clip (8 s before the alert t
 | **PPE** (YOLOX fine-tuned) | when you add `custom_models/ppe.onnx` | **basic mode**: helmet and vest by colour analysis |
 | **Fire / smoke** (YOLOX fine-tuned) | when you add `custom_models/fire.onnx` | colour and flicker analysis |
 
+
+## False-alarm reduction (built in, all local)
+
+PlantGuard learns from the safety officer, without any retraining or internet:
+
+- **Learned false-alarm memory** - every *False alarm* stores a signature of that alert (rule, zone, position, colour + shape of the region). A new alert that matches a remembered false alarm is **auto-suppressed**: kept in Alerts (greyed, auditable), no siren, no pop-up. 3+ false alarms at one spot become a *learned ignore area* for that rule.
+- **Real alarms win** - *Real alarm* is remembered too; if a new alert also looks like a confirmed real event it always alarms. Use it to undo a wrong suppression.
+- **Critical rules are never silenced** - fire, smoke, molten metal, man-down, under load, vehicle proximity, conveyor, fire suit, harness, SOS are only downgraded to *Check* (listed, no siren).
+- **Adaptive sensitivity** - a rule with many false alarms in a zone (last 30 days, minus 2 per confirmation) needs up to 8 s longer and up to +0.20 higher confidence there. It relaxes again when alarms are confirmed.
+- **Mute** a rule in one zone for 15 min - 8 h (maintenance, permitted hot work).
+- **Built-in filters** - no PPE / gesture / housekeeping alarms on a blurred, dark, glared or covered image; no colour PPE check on a night-IR (grey) image; no PPE verdict when the head is cut off by the image edge or the person is overlapped by another; "persons" that never move for 10 min (posters, dummies, hanging suits) are ignored for PPE and intrusion; colour-only "flame" on a worker or vehicle (orange suit, beacon, headlight) is ignored.
+- Everything learned is stored encrypted (`learning.pgl`) and can be reviewed or forgotten in **Settings → False-alarm reduction → Learned patterns**. Every teach / mute is in the audit log.
+
 Accuracy in a steel plant (glow, dust, aluminised suits, night shifts) is best after training on **your own camera frames**. The app collects these for you: marking an alert as a **False alarm**, or using **Missed event** on the Live tab, saves the frame encrypted for retraining. See [training/README.md](training/README.md).
 
 ## Hardware

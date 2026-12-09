@@ -136,6 +136,37 @@ class SettingsTab(QWidget):
         f.addRow("Inference device (restart)", self.cb_dev)
         lay.addWidget(g)
 
+        # ---------------- false-alarm reduction
+        g = QGroupBox("False-alarm reduction && learning")
+        f = QFormLayout(g)
+        self.chk_fa = {}
+        for k, t in (("learning_enabled", "Learn from \"False alarm\" / \"Real alarm\" and auto-suppress repeats"),
+                     ("adaptive_sensitivity", "Adaptive sensitivity: rules with many false alarms in a zone need "
+                                              "longer and surer evidence"),
+                     ("quality_gate", "No PPE / gesture / housekeeping alarms while the image is blurred, dark, "
+                                      "glared or covered"),
+                     ("ignore_static_persons", "Ignore \"persons\" that never move for 10 min (posters, dummies, "
+                                               "hanging suits)"),
+                     ("fire_ignore_on_people", "Ignore colour-only flame on a person or vehicle (orange suit, "
+                                               "beacon, headlight)")):
+            c = QCheckBox(t)
+            c.setChecked(bool(s[k]))
+            f.addRow(c)
+            self.chk_fa[k] = c
+        self.cb_strict = QComboBox()
+        for v, t in ((0.84, "Aggressive - suppress loosely similar alerts"), (0.90, "Balanced (recommended)"),
+                     (0.95, "Cautious - suppress only near-identical alerts")):
+            self.cb_strict.addItem(t, v)
+        cur = float(s["learning_strictness"])
+        self.cb_strict.setCurrentIndex(min(range(3), key=lambda i: abs(self.cb_strict.itemData(i) - cur)))
+        self.lbl_learn = QLabel("")
+        b_learn = QPushButton("Learned patterns, adaptive tuning && mutes…")
+        b_learn.clicked.connect(self._learned)
+        f.addRow("Suppression", self.cb_strict)
+        f.addRow(self.lbl_learn)
+        f.addRow(b_learn)
+        lay.addWidget(g)
+
         # ---------------- evidence
         g = QGroupBox("Evidence")
         f = QFormLayout(g)
@@ -245,6 +276,16 @@ class SettingsTab(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self.lbl_retrain.setText(f"{self.app.retrain_count()} frame(s) stored")
+        nf, nt = self.app.learning.counts()
+        self.lbl_learn.setText(f"{nf} false-alarm and {nt} real-alarm pattern(s) learned · "
+                               f"{len(self.app.learning.active_mutes())} rule(s) muted")
+
+    def _learned(self):
+        from .learning_dialog import LearningDialog
+        LearningDialog(self.app, self).exec()
+        nf, nt = self.app.learning.counts()
+        self.lbl_learn.setText(f"{nf} false-alarm and {nt} real-alarm pattern(s) learned · "
+                               f"{len(self.app.learning.active_mutes())} rule(s) muted")
 
     # ------------------------------------------------------------ helpers
     def _src_vis(self):
@@ -327,6 +368,8 @@ class SettingsTab(QWidget):
             "rtsp_transport": self.cb_transport.currentText(), "replay_file": self.ed_file.text().strip(),
             "low_light_enhance": self.chk_low.isChecked(),
             **{k: c.isChecked() for k, c in self.chk.items()},
+            **{k: c.isChecked() for k, c in self.chk_fa.items()},
+            "learning_strictness": float(self.cb_strict.currentData()),
             "global_ppe": ",".join(k for k, c in self.glob_ppe.items() if c.isChecked()),
             "person_conf": self.sp_conf_p.value(), "ppe_conf": self.sp_conf_ppe.value(),
             "fire_conf": self.sp_conf_fire.value(), "fire_confirm_frames": self.sp_fire_n.value(),

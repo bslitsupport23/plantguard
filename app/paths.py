@@ -78,6 +78,7 @@ MODEL_DIRS = [BUNDLE_DIR / "models", DATA_DIR / "models"]
 DEFAULT_RECORDINGS_DIR = DATA_DIR / "Evidence"
 EVENTS_DB = DATA_DIR / "events.pgdb"     # encrypted SQLite image of all safety events
 ZONES_FILE = DATA_DIR / "zones.pgz"     # encrypted zone / rule configuration
+LEARNING_FILE = DATA_DIR / "learning.pgl"   # encrypted false-alarm memory + mutes
 RETRAIN_DIR = DATA_DIR / "retrain"     # encrypted frames flagged for model retraining
 
 

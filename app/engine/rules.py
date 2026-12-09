@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .geometry import box_overlap_poly, dist, expand, foot, segments_cross, side_of_line
+from .geometry import box_overlap_poly, dist, expand, foot, iou, segments_cross, side_of_line
 from .runtime import KP
 
 # type -> (label, default severity, category)
@@ -97,6 +97,32 @@ class Ctx:
     ppe_checkable: set = field(default_factory=set)
     pose_enabled: bool = False
     fire_fresh: bool = True       # False when the fire analyser did not run on this frame
+    degraded: bool = False        # image too blurred / dark / glared / covered to judge details
+
+
+# image-detail rules that are unreliable on a degraded image (false-alarm guard)
+DETAIL_TYPES = {"phone_use", "smoking", "running", "sos"}
+STATIC_PERSON_S = 600.0           # a "person" that never moved for 10 min: poster, mannequin, dummy
+
+
+def is_static_person(t, now: float) -> bool:
+    """Never moved since it appeared, for 10 min: a poster, a mannequin, a hanging suit."""
+    return not t.attrs.get("moved", True) and now - t.first_seen >= STATIC_PERSON_S
+
+
+def ppe_judgeable(t, ctx) -> bool:
+    """PPE can only be judged on a clearly visible, whole person."""
+    x1, y1, x2, y2 = t.box
+    if y1 < 4:                                   # head cut off by the image edge
+        return False
+    if x1 < 2 or x2 > ctx.w - 2:                 # half outside the image
+        return False
+    for o in ctx.persons:                        # heavily overlapped by another person
+        if o is not t and iou(t.box, o.box) > 0.35:
+            return False
+    if is_static_person(t, ctx.now):
+        return False
+    return True
 
 
 class Persistence:
@@ -156,16 +182,17 @@ class RuleEngine:
             out += self._camera(ctx)
         if not ctx.signal_ok:
             return out
-        if s["detect_ppe"]:
+        if s["detect_ppe"] and not ctx.degraded:
             out += self._ppe(ctx, person_zones)
         if s["detect_fire"] or s["detect_smoke"]:
             out += self._fire(ctx)
         out += self._zones(ctx, person_zones)
         if s["detect_pose"]:          # man-down also works without the pose model (box shape)
-            out += self._behaviour(ctx, person_zones)
+            beh = self._behaviour(ctx, person_zones)
+            out += [f for f in beh if not (ctx.degraded and f.type in DETAIL_TYPES)]
         if s["detect_vehicles"]:
             out += self._vehicles(ctx)
-        if s["detect_housekeeping"]:
+        if s["detect_housekeeping"] and not ctx.degraded and not (ctx.health or {}).get("camera_moved"):
             out += self._housekeeping(ctx)
         out += self._lines(ctx)
         if ctx.now - self._gc_at > 10:
@@ -196,6 +223,9 @@ class RuleEngine:
         need_s = float(s["violation_confirm_seconds"])
         for t in ctx.persons:
             if not t.confirmed or t.height < 70:
+                continue
+            if not ppe_judgeable(t, ctx):
+                t.attrs["ppe_status"] = {}
                 continue
             zs = person_zones.get(t.id, [])
             required = set()
@@ -282,8 +312,11 @@ class RuleEngine:
             for t in people:
                 if not t.confirmed:
                     continue
+                static = is_static_person(t, ctx.now)
                 k = None
-                if z.kind == "restricted":
+                if static and z.kind in ("restricted", "danger", "vehicle_only"):
+                    k = None            # never moved in 10 min: dummy / poster, not a person
+                elif z.kind == "restricted":
                     k = "intrusion"
                 elif z.kind == "danger":
                     if not z.param("only_when_moving", False) or motion > float(z.param("motion_threshold", 0.02)):
@@ -301,7 +334,7 @@ class RuleEngine:
                         out.append(Finding(k, key, box=t.box, zone_id=z.id, zone_name=z.name,
                                            track_id=t.id, conf=t.score, severity=sev))
                 dwell = float(z.param("dwell_seconds", 0) or 0)
-                if dwell > 0:
+                if dwell > 0 and not static:
                     key = f"loiter:{z.id}:{t.id}"
                     if self.p.held(key, True, ctx.now, dwell):
                         out.append(Finding("loitering", key, box=t.box, zone_id=z.id, zone_name=z.name,

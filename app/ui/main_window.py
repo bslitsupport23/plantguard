@@ -286,6 +286,8 @@ class MainWindow(QMainWindow):
     # ================================================================= events
     def _on_event(self, e):
         self._refresh_tray()
+        if e.status != "new":                          # auto-suppressed / review: listed, no pop-up
+            return
         if self.tray and self.app.s["notifications"] and e.rank >= 1:
             icon = QSystemTrayIcon.MessageIcon.Critical if e.rank >= 2 else QSystemTrayIcon.MessageIcon.Warning
             self._notify_event = e.id

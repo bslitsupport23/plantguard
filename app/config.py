@@ -58,6 +58,14 @@ DEFAULTS: dict = {
     "violation_confirm_seconds": 3.0,   # a PPE violation must persist this long
     "alert_cooldown_seconds": 120,      # same rule + same person / zone: at most one alert per window
 
+    # ---- False-alarm reduction ----
+    "learning_enabled": True,           # remember "False alarm" / "Real alarm" feedback and suppress repeats
+    "learning_strictness": 0.90,        # appearance similarity needed to call it the same false alarm
+    "adaptive_sensitivity": True,       # rules with many false alarms in a zone need longer + surer evidence
+    "quality_gate": True,               # no PPE / gesture / housekeeping alarms on a blurred, dark or glared image
+    "ignore_static_persons": True,      # a "person" that never moves for 10 min is a poster / dummy
+    "fire_ignore_on_people": True,      # colour-only "flame" on a person or vehicle (orange suit, beacon) ignored
+
     # ---- Evidence ----
     "recordings_dir": str(DEFAULT_RECORDINGS_DIR),
     "save_clips": True,

@@ -15,6 +15,8 @@ def day_key(ts: float) -> str:
 
 
 def summarize(events, stats: dict[str, dict[str, float]] | None = None) -> dict:
+    suppressed = sum(1 for e in events if e.status == "suppressed")
+    events = [e for e in events if e.status != "suppressed"]      # learned false alarms are not events
     by_type = Counter(e.type for e in events)
     by_cat = Counter(e.category for e in events)
     by_sev = Counter(e.severity for e in events)
@@ -34,7 +36,7 @@ def summarize(events, stats: dict[str, dict[str, float]] | None = None) -> dict:
     return {"total": len(events), "by_type": by_type, "by_category": by_cat, "by_severity": by_sev,
             "by_zone": by_zone, "by_hour": by_hour, "by_day": by_day, "status": status,
             "ppe_compliance": compliance, "alarm_precision": precision, "daily_compliance": daily_compliance,
-            "person_hours": observed / 3600.0}
+            "person_hours": observed / 3600.0, "suppressed": suppressed}
 
 
 def to_csv(events) -> str:

@@ -60,6 +60,27 @@ class Result:
     vehicles: int = 0
 
 
+DEGRADED_KEYS = ("camera_covered", "camera_blur", "camera_dark", "camera_glare")
+
+
+def _is_infrared(frame: np.ndarray) -> bool:
+    """Night / IR mode: the camera delivers a (near) grey image - colour rules must not run."""
+    small = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+    sat = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 1]
+    return float(sat.mean()) < 12.0
+
+
+def _area(b) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def _inside_frac(inner, outer) -> float:
+    x1, y1 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    x2, y2 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    area = max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area
+
+
 class HogPersonDetector:
     """Fallback when no detector model is bundled: OpenCV HOG (ships with OpenCV)."""
 
@@ -112,6 +133,7 @@ class Engine(threading.Thread):
         self.stats_lock = threading.Lock()
         self.observed_person_s = 0.0          # for PPE compliance %
         self.violation_person_s = 0.0
+        self.ir_mode = False
 
     # ------------------------------------------------------------ models
     def _load_models(self):
@@ -238,6 +260,9 @@ class Engine(threading.Thread):
         persons = [t for t in tracks if t.cls == "person"]
         vehicles = [t for t in tracks if t.cls in VEHICLES]
         objects = [t for t in tracks if t.cls in OBJECTS]
+        self._mark_movement(persons)
+        health = self.analytics.health.status or {}
+        degraded = bool(s["quality_gate"]) and any(health.get(k) for k in DEGRADED_KEYS)
 
         # ---------------- PPE
         if s["detect_ppe"] and persons and self._due("ppe", "ppe_fps", now):
@@ -246,7 +271,8 @@ class Engine(threading.Thread):
                 pd = self.ppe_model(frame, conf=float(s["ppe_conf"]))
                 obs = ppe_mod.from_model(persons, pd)
             else:
-                obs = ppe_mod.basic(frame, persons)
+                # colour checks are meaningless on an infrared (night, grey) image
+                obs = {} if self.ir_mode else ppe_mod.basic(frame, persons)
             for t in persons:
                 store = t.attrs.setdefault("ppe_obs", {})
                 for item, (wearing, conf) in obs.get(t.id, {}).items():
@@ -260,6 +286,7 @@ class Engine(threading.Thread):
             md = self.fire_model(frame, conf=float(s["fire_conf"])) if self.fire_model is not None else None
             self._fire_regions = self.fire.analyze(frame, self._exclusion(frame.shape), md,
                                                    smoke=bool(s["detect_smoke"]))
+            self._fire_regions = self._filter_fire(self._fire_regions, persons, vehicles, degraded)
             fire_fresh = True
             timings["fire"] = (time.perf_counter() - t1) * 1000
 
@@ -281,6 +308,7 @@ class Engine(threading.Thread):
             t1 = time.perf_counter()
             self.analytics.update(frame, [z for z in self.zones.zones if z.enabled],
                                   [p.box for p in persons], [v.box for v in vehicles])
+            self.ir_mode = _is_infrared(frame)
             timings["analytics"] = (time.perf_counter() - t1) * 1000
 
         # ---------------- rules -> events
@@ -288,7 +316,8 @@ class Engine(threading.Thread):
         ctx = Ctx(now=now, w=w, h=h, persons=persons, vehicles=vehicles, objects=objects, phones=self._phones,
                   fire=self._fire_regions, health=self.analytics.health.status, signal_ok=True, zones=active,
                   analytics=self.analytics, settings=s, ppe_checkable=self.ppe_checkable(),
-                  pose_enabled=self.pose is not None and bool(s["detect_pose"]), fire_fresh=fire_fresh)
+                  pose_enabled=self.pose is not None and bool(s["detect_pose"]), fire_fresh=fire_fresh,
+                  degraded=degraded)
         findings = self.rules.evaluate(ctx)
         violating_ids = {f.track_id for f in findings if f.track_id is not None}
         violating_ids |= {tid for tid, _ in self.events.active_tracks()}
@@ -316,6 +345,40 @@ class Engine(threading.Thread):
             occupancy=dict(self.rules.occupancy), counters={k: dict(v) for k, v in self.rules.counters.items()},
             timings=timings, fps=(1.0 / loop) if loop > 0 else 0.0,
             persons=sum(1 for t in persons if t.confirmed), vehicles=sum(1 for t in vehicles if t.confirmed))
+
+    def _mark_movement(self, persons):
+        """Remember where each person first appeared; a track that never moves is a dummy / poster."""
+        on = bool(self.s["ignore_static_persons"])
+        for t in persons:
+            a = t.attrs
+            fx, fy = (t.box[0] + t.box[2]) / 2, t.box[3]
+            if not on:
+                a["moved"] = True
+            elif "anchor" not in a:
+                a["anchor"] = (fx, fy)
+                a["moved"] = False
+            elif not a["moved"]:
+                ax, ay = a["anchor"]
+                tol = 0.5 * max(t.height, 20.0)
+                if abs(fx - ax) > tol or abs(fy - ay) > tol:
+                    a["moved"] = True
+
+    def _filter_fire(self, regions, persons, vehicles, degraded):
+        """Drop colour-only flame / hot-spot regions that are really an orange suit, a beacon
+        or a headlight (they sit on a tracked person or vehicle), and all colour-only regions
+        on a degraded image (glare looks like flame). Model detections are kept."""
+        out = []
+        boxes = [t.box for t in persons + vehicles if t.confirmed]
+        for r in regions:
+            if r.source == "basic" and r.kind in ("fire", "hot_spot"):
+                if degraded:
+                    continue
+                # small colour blob on a worker / vehicle; a big flame (burning person) is kept
+                if self.s["fire_ignore_on_people"] and any(
+                        _inside_frac(r.box, b) > 0.6 and _area(r.box) < 0.4 * _area(b) for b in boxes):
+                    continue
+            out.append(r)
+        return out
 
     def take_compliance(self) -> tuple[float, float]:
         with self.stats_lock:

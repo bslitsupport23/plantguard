@@ -86,7 +86,7 @@ class ReportsTab(QWidget):
         self.kpi_labels = {}
         for i, (k, t) in enumerate([("total", "Events"), ("critical", "Critical"), ("compliance", "PPE compliance"),
                                     ("open", "Not reviewed"), ("precision", "Confirmed alarms"),
-                                    ("hours", "Person-hours observed")]):
+                                    ("suppressed", "Auto-suppressed (learned)"), ("hours", "Person-hours observed")]):
             box = QGroupBox(t)
             bl = QVBoxLayout(box)
             lab = QLabel("-")
@@ -152,6 +152,7 @@ class ReportsTab(QWidget):
         L["open"].setText(str(s["status"].get("new", 0)))
         L["precision"].setText(f"{s['alarm_precision']:.0%}" if s["alarm_precision"] is not None else "-")
         L["hours"].setText(f"{s['person_hours']:.1f}")
+        L["suppressed"].setText(str(s["suppressed"]))
         self.ch_cat.set_items([(c[:6], s["by_category"].get(c, 0), CAT_COL[c]) for c in CATEGORIES])
         self.ch_hour.set_items([(f"{h:02d}", s["by_hour"].get(h, 0), "#3b82f6") for h in range(24)])
         days = sorted(s["daily_compliance"])[-31:]

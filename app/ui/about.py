@@ -124,8 +124,15 @@ objects, conveyor stopped.</li>
 </ul>
 
 <h3>4. Reviewing alerts</h3>
-<p><b>Confirm</b> = real violation. <b>False alarm</b> = wrong detection; the frame is stored (encrypted) so the
-models can be retrained. <b>Missed event</b> on the Live tab stores a frame where something was not detected.
+<p><b>Real alarm</b> = real violation. <b>False alarm</b> = wrong detection. <b>PlantGuard learns from both</b>:
+the next alert of the same rule, at the same place, that looks the same as a marked false alarm is
+<b>auto-suppressed</b> (kept greyed in Alerts, no siren, no pop-up). Three false alarms at one spot make it a learned
+ignore area for that rule. Critical rules (fire, man-down, under load, vehicle proximity, fire suit, harness) are never
+silenced - they are only downgraded to <i>Check</i> (listed, no siren). If a suppression was wrong, open it and press
+<b>Real alarm</b>: similar events alarm again. Rules with many false alarms in a zone also automatically need longer
+and surer evidence (adaptive sensitivity, up to +8 s). <b>Mute…</b> silences one rule in one zone for a while
+(maintenance, hot work). Review or forget everything learned in Settings → <i>False-alarm reduction</i>.
+The false-alarm frame is also stored (encrypted) so the models can be retrained. <b>Missed event</b> on the Live tab stores a frame where something was not detected.
 Export retraining frames from Settings when collecting data for a model update.</p>
 
 <h3>5. Keyboard shortcuts</h3>
@@ -140,7 +147,8 @@ Export retraining frames from Settings when collecting data for a model update.<
 <ul>
 <li><b>Camera offline</b>: check the LAN cable / IP, user and password; try Transport = tcp.</li>
 <li><b>Too many alarms</b>: raise the confidence, increase <i>PPE violation must last</i>, draw hot-process zones over
-every glowing area, and mark false alarms.</li>
+every glowing area, and <b>mark every false alarm</b> - PlantGuard stops repeating it. Use <i>Mute…</i> during
+maintenance.</li>
 <li><b>Slow</b>: lower <i>Analyses per second</i>, or use a PC with a GPU.</li>
 <li>Anything else: <i>Support report</i> (sidebar) creates a zip with logs only - never evidence or keys.</li>
 </ul>

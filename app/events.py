@@ -27,6 +27,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .engine.learning import INSTANT, AdaptiveTuner, LearningStore
 from .engine.rules import EVENT_TYPES, Finding, category, default_severity, label
 from .ffmpeg_util import LOCAL_ONLY
 from .security import crypto, shred
@@ -333,9 +334,12 @@ class _ClipJob(threading.Thread):
 
 class EventManager:
     def __init__(self, settings, db: EventDB, evidence: EvidenceStore | None, ring, ff, audit,
-                 camera_name: str = ""):
+                 camera_name: str = "", learning: LearningStore | None = None):
         self.s, self.db, self.evidence, self.ring, self.ff, self.audit = settings, db, evidence, ring, ff, audit
         self.camera = camera_name
+        self.learning = learning
+        self.tuner = AdaptiveTuner(db)
+        self._seen: dict[str, tuple[float, float]] = {}
         self._last: dict[str, float] = {}
         self._lock = threading.Lock()
         self._jobs: list[_ClipJob] = []
@@ -347,21 +351,68 @@ class EventManager:
 
     # ------------------------------------------------------------ intake
     def submit(self, findings: list[Finding], frame: np.ndarray | None, now: float):
+        """Findings -> events, after the false-alarm filters:
+        mute -> adaptive hold / confidence -> cooldown -> learned false-alarm memory."""
         cool = float(self.s["alert_cooldown_seconds"])
+        learn = self.learning is not None and bool(self.s["learning_enabled"])
+        adapt = bool(self.s["adaptive_sensitivity"])
         for f in findings:
             if f.type not in EVENT_TYPES:
                 continue
+            if self.learning is not None and self.learning.muted(f.type, f.zone_id, now):
+                continue
+            if adapt and f.type not in INSTANT and f.type != "signal_lost":
+                tune = self.tuner.get(f.type, f.zone_id)
+                if not self._held_extra(f.key, tune.extra_hold, now):
+                    continue
+                if tune.conf_add and 0.0 < f.conf < 1.0 and f.conf < min(0.95, self._base_conf(f.type) + tune.conf_add):
+                    continue
             with self._lock:
                 # zone-level de-dup as well, so one person walking around does not
                 # generate one alert per tracker id switch
                 keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id else [])
                 if any(now - self._last.get(k, -1e9) < cool for k in keys):
                     continue
-                for k in keys:
-                    self._last[k] = now
-            self._create(f, frame, now)
+            status, note = "new", ""
+            if learn and frame is not None:
+                try:
+                    v = self.learning.judge(f.type, f.zone_id, frame, f.box,
+                                            float(self.s["learning_strictness"]))
+                except Exception:
+                    log.exception("false-alarm memory failed")
+                    v = None
+                if v is not None and v.action != "alarm":
+                    status = "suppressed" if v.action == "suppress" else "review"
+                    note = v.reason
+            with self._lock:
+                # a suppressed false alarm only silences itself - never another person in the same zone
+                # and is recorded at most once per 10 cooldowns (the evidence is only kept for audit)
+                if status == "suppressed":
+                    self._last[f.key] = now + 9 * cool
+                else:
+                    for k in keys:
+                        self._last[k] = now
+            self._create(f, frame, now, status, note)
 
-    def _create(self, f: Finding, frame, now):
+    def _held_extra(self, key: str, hold: float, now: float) -> bool:
+        """Adaptive hold: the finding must keep repeating for `hold` more seconds."""
+        first, last = self._seen.get(key, (now, now))
+        if now - last > 3.0:
+            first = now
+        self._seen[key] = (first, now)
+        if len(self._seen) > 4000:
+            self._seen = {k: v for k, v in self._seen.items() if now - v[1] < 30}
+        return hold <= 0 or now - first >= hold
+
+    def _base_conf(self, etype: str) -> float:
+        cat = category(etype)
+        if cat == "PPE":
+            return float(self.s["ppe_conf"])
+        if cat == "Fire":
+            return float(self.s["fire_conf"])
+        return 0.5
+
+    def _create(self, f: Finding, frame, now, status: str = "new", note: str = ""):
         eid = secrets.token_hex(8)
         sev = f.severity or default_severity(f.type)
         lab = label(f.type)
@@ -379,7 +430,7 @@ class EventManager:
             except Exception:
                 log.exception("snapshot failed")
         clip_id = ""
-        if frame is not None and self.evidence is not None and self.s["save_clips"]:
+        if frame is not None and self.evidence is not None and self.s["save_clips"] and status != "suppressed":
             with self._lock:
                 self._jobs = [j for j in self._jobs if j.is_alive()]
                 job = next((j for j in self._jobs if j.covers(now)), None)
@@ -389,17 +440,21 @@ class EventManager:
                     job.start()
                 clip_id = job.eid
         box = ",".join(f"{v:.0f}" for v in f.box) if f.box else ""
+        detail = f.detail
+        if note:
+            detail = (detail + " | " if detail else "") + ("auto-suppressed: " if status == "suppressed" else "review: ") + note
         e = Event(id=eid, ts=now, type=f.type, label=lab, category=category(f.type), severity=sev,
                   zone_id=f.zone_id, zone_name=f.zone_name, track_id=f.track_id, confidence=round(f.conf, 3),
-                  detail=f.detail, box=box, has_snap=has_snap, has_clip=False, clip_id=clip_id, status="new",
+                  detail=detail, box=box, has_snap=has_snap, has_clip=False, clip_id=clip_id, status=status,
                   comment="", acted_at=None, camera=self.camera)
         self.db.insert(e)
         if self.audit:
-            self.audit.append("safety_event", event=eid, type=f.type, severity=sev, zone=f.zone_id)
+            self.audit.append("safety_event" if status == "new" else "safety_event_" + status, event=eid, type=f.type,
+                              severity=sev, zone=f.zone_id)
         with self._lock:
             self.recent.insert(0, e)
             del self.recent[50:]
-        log.info("EVENT %s %s %s %s", sev.upper(), f.type, f.zone_name, f.detail)
+        log.info("EVENT %s %s %s %s %s", sev.upper(), status, f.type, f.zone_name, detail)
         for cb in list(self.listeners):
             try:
                 cb(e)
@@ -446,6 +501,8 @@ class EventManager:
                     e.status = status
         if self.audit:
             self.audit.append("event_" + status, event=eid)
+        if status in ("false_alarm", "ack"):
+            self.tuner.refresh(force=True)
 
     def acknowledge_all(self):
         with self._lock:
@@ -460,6 +517,49 @@ class EventManager:
         if self.audit:
             self.audit.append("event_deleted", event=eid)
 
+    # ------------------------------------------------------------ learning
+    def teach(self, eid: str, label_: str) -> bool:
+        """Feed an operator verdict into the false-alarm memory.
+        label_: "false" (it was a false alarm) or "true" (it was real)."""
+        if self.learning is None or self.evidence is None:
+            return False
+        e = self.db.get(eid)
+        if e is None:
+            return False
+        try:
+            raw = self.evidence.get(eid, "raw") or self.evidence.get(eid, "snap")
+        except Exception:
+            log.exception("evidence unreadable - cannot learn from %s", eid)
+            return False
+        if not raw:
+            return False
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None:
+            return False
+        box = None
+        if e.box:
+            try:
+                box = tuple(float(v) for v in e.box.split(","))
+            except ValueError:
+                box = None
+        s = self.learning.teach(e.type, e.zone_id, frame, box, label_, eid)
+        self.tuner.refresh(force=True)
+        if self.audit and s is not None:
+            self.audit.append("learned_" + ("false_alarm" if label_ == "false" else "real_alarm"), event=eid,
+                              type=e.type, zone=e.zone_id)
+        return s is not None
+
+    def forget(self, eid: str):
+        if self.learning is not None:
+            self.learning.forget_event(eid)
+            self.tuner.refresh(force=True)
+
+    def mute(self, etype: str, zone_id: str, seconds: float):
+        if self.learning is not None:
+            self.learning.mute(etype, zone_id, seconds)
+            if self.audit:
+                self.audit.append("rule_muted", type=etype, zone=zone_id, minutes=int(seconds // 60))
+
     # ------------------------------------------------------------ housekeeping
     def _save_loop(self):
         while not self.stopping:
@@ -469,6 +569,11 @@ class EventManager:
                     self.db.save()
                 except Exception:
                     log.exception("event db save failed")
+            if self.learning is not None and self.learning.dirty:
+                try:
+                    self.learning.save()
+                except Exception:
+                    log.exception("learning store save failed")
 
     def retention(self):
         """Delete events past the retention period, then oldest first above the storage cap."""
@@ -502,3 +607,8 @@ class EventManager:
             self.db.save()
         except Exception:
             log.exception("final event db save failed")
+        if self.learning is not None and self.learning.dirty:
+            try:
+                self.learning.save()
+            except Exception:
+                log.exception("final learning save failed")

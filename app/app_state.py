@@ -10,9 +10,10 @@ from . import ffmpeg_util
 from .alarm import AlarmOutputs
 from .config import Settings
 from .engine.pipeline import Engine
+from .engine.learning import LearningStore
 from .engine.zones import ZoneSet
 from .events import EventDB, EventManager, EvidenceStore
-from .paths import EVENTS_DB, RETRAIN_DIR, SETTINGS_FILE, TMP_DIR, ZONES_FILE
+from .paths import EVENTS_DB, LEARNING_FILE, RETRAIN_DIR, SETTINGS_FILE, TMP_DIR, ZONES_FILE
 from .reports import day_key
 from .security import acl, crypto, guard, lan, shred
 from .sources import VideoSource
@@ -53,10 +54,14 @@ class AppState:
         if self.zones.load_error:
             audit.append("zone_file_integrity_problem", detail=self.zones.load_error[:200])
 
+        self.learning = LearningStore(LEARNING_FILE, vault.kek)
+        if self.learning.load_error:
+            audit.append("learning_file_integrity_problem", detail=self.learning.load_error[:200])
+
         self.apply_network_policy()
         self.src = VideoSource(self.s, self.rtsp_credentials())
         self.events = EventManager(self.s, self.db, self.evidence, self.src.ring, ff, audit,
-                                   camera_name=str(self.s["camera_name"]))
+                                   camera_name=str(self.s["camera_name"]), learning=self.learning)
         self.alarms = AlarmOutputs(self.s)
         self.events.listeners.append(self.alarms.on_event)
         self.engine = Engine(self.s, self.src, self.zones, self.events)
@@ -117,6 +122,19 @@ class AppState:
                     self.events.retention()
                 except Exception:
                     log.exception("retention failed")
+
+    # ------------------------------------------------------------ operator feedback
+    def mark_false_alarm(self, eid: str, comment: str | None = None) -> bool:
+        """Operator says: false alarm. Status + retraining frame + the learned memory, so the
+        same false alarm (same rule, same place, same look) is auto-suppressed next time."""
+        self.events.set_status(eid, "false_alarm", comment)
+        self.save_retrain_frame("false_alarm", eid)
+        return self.events.teach(eid, "false")
+
+    def mark_real_alarm(self, eid: str, comment: str | None = None) -> bool:
+        """Operator says: this was real (also used to undo a wrong auto-suppression)."""
+        self.events.set_status(eid, "ack", comment)
+        return self.events.teach(eid, "true")
 
     # ------------------------------------------------------------ retraining
     def save_retrain_frame(self, reason: str, event_id: str = "") -> bool:
