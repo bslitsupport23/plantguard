@@ -41,6 +41,14 @@ jobs:
       - name: Fetch offline models (build server only)
         run: python tools/fetch_models.py
 
+      - name: Syntax + import check (PyInstaller silently drops modules that do not compile)
+        shell: bash          # bash -e: the first failing command fails the step
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m compileall -q -f app main.py
+          python -c "import app.ui.main_window, app.app_state, app.engine.pipeline; print('all modules import')"
+
       - name: Test-suite (rules, tracker, LAN guard, DPAPI, encryption, ffmpeg)
         run: python tools/run_tests.py
 

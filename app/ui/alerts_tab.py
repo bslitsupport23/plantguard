@@ -81,13 +81,11 @@ class AlertsTab(QWidget):
         self.b_play = QPushButton("▶ Play clip")
         self.b_play.clicked.connect(self._play)
         self.b_ack = QPushButton("✓ Real alarm")
-        self.b_ack.setToolTip("Real violation - confirmed by the safety officer. PlantGuard also remembers it, so a
-"
+        self.b_ack.setToolTip("Real violation - confirmed by the safety officer. PlantGuard also remembers it, so a "
                               "similar real event is never auto-suppressed (use this to undo a wrong suppression).")
         self.b_ack.clicked.connect(lambda: self._status("ack"))
         self.b_false = QPushButton("✗ False alarm")
-        self.b_false.setToolTip("Not a real violation. PlantGuard learns it: the same rule at the same place with the
-"
+        self.b_false.setToolTip("Not a real violation. PlantGuard learns it: the same rule at the same place with the "
                                 "same look is auto-suppressed from now on. The frame is also kept for retraining.")
         self.b_false.clicked.connect(lambda: self._status("false_alarm"))
         self.b_mute = QPushButton("Mute…")
