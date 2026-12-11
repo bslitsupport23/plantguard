@@ -12,3 +12,10 @@ fire_suit
 harness
 safety_shoes
 person
+no_goggles
+no_face_shield
+no_mask
+no_ear_protection
+no_fire_suit
+no_harness
+no_safety_shoes

@@ -19,7 +19,7 @@ Common logic, `RuleEngine._ppe`:
 2. Required items:
    - the union of `required_ppe` from the zones the person is in;
    - if none of those zones has `required_ppe`, use `global_ppe` instead (unless the person is in a `restricted` zone);
-   - intersect the result with `Engine.ppe_checkable()`: `{helmet, vest}` in basic mode; with a model, the items that any model class maps to through `ppe.CLASS_MAP`.
+   - intersect the result with `Engine.ppe_checkable()`: `{helmet, vest}` in basic mode; with a model, the items in `Engine.ppe_coverage()` (direct items, plus absence-inferred items while `ppe_infer_missing` is on).
 3. Verdict per item: take the observations from the last 4 s (`attrs["ppe_obs"]`, collected at `ppe_fps`). If there are ≥ 3, a negative share ≥ 0.7 gives False and ≤ 0.3 gives True; otherwise None.
 4. Alarm when False is held for `violation_confirm_seconds` (3.0). Key `no_<item>:<track>`. `conf` is the mean confidence of the negative observations.
 
@@ -27,18 +27,28 @@ Common logic, `RuleEngine._ppe`:
 |---|---|---|---|---|
 | `no_helmet` | No helmet / hard hat | high | PPE model (`no_helmet`, `head`, `no_hardhat`, `NO-Hardhat`), or basic: `ppe.helmet_basic` (saturated or white top band = helmet; < 12 % coloured and > 25 % dark = no helmet) | Basic mode: dark-coloured helmets, caps, back-lighting and dust. Not run on IR images |
 | `no_vest` | No high-vis vest | medium | PPE model (`no_vest`, `NO-Safety Vest`), or basic: `ppe.vest_basic` (fluorescent lime or orange plus reflective strips; < 4 % = no vest) | Basic mode: orange or yellow work wear counts as a vest; a dirty vest under sodium light reads as no vest |
-| `no_goggles` | No safety goggles | medium | PPE model only (`no_goggles`; this class is **not** in `training/ppe_classes.txt`) | Needs a custom negative class. Small object; needs a close camera |
-| `no_face_shield` | No face shield | high | PPE model only (`no_face_shield`; not in `training/ppe_classes.txt`) | Needs a custom negative class |
-| `no_gloves` | No safety gloves | medium | PPE model only (`no_gloves`, `hand`) | Hands are often occluded |
-| `no_mask` | No mask / respirator | medium | PPE model only (`no_mask`, `NO-Mask`; not in `training/ppe_classes.txt`) | Needs a custom negative class |
-| `no_ear_protection` | No ear protection | low | PPE model. **No negative class exists in `CLASS_MAP`**, so it can never be False | Effectively never fires |
-| `no_fire_suit` | No fire-proximity suit in hot area | critical | PPE model. **No negative class in `CLASS_MAP`** | Effectively never fires. The default `hot_process` zone requires it |
-| `no_harness` | No safety harness at height | critical | PPE model (`no_harness`; this class is **not** in `training/ppe_classes.txt`) | Fires only if a custom model adds `no_harness`. The default `height` zone requires it |
-| `no_safety_shoes` | No safety shoes | low | PPE model (`no_safety_shoes`; not in `training/ppe_classes.txt`) | Same as `no_harness` |
+| `no_goggles` | No safety goggles | medium | PPE model (`no_goggles`), or inferred from a positive-only `goggles` class (person ≥ 200 px) | Small object; needs a close camera |
+| `no_face_shield` | No face shield | high | PPE model (`no_face_shield`), or inferred (≥ 160 px) | - |
+| `no_gloves` | No safety gloves | medium | PPE model (`no_gloves`, `hand`), or inferred (≥ 160 px) | Hands are often occluded, so prefer the negative class |
+| `no_mask` | No mask / respirator | medium | PPE model (`no_mask`, `NO-Mask`), or inferred (≥ 180 px) | - |
+| `no_ear_protection` | No ear protection | low | PPE model (`no_ear_protection`, `no_earmuffs`), or inferred (≥ 200 px) | Ear plugs are invisible: inferred alarms are only meaningful for ear muffs |
+| `no_fire_suit` | No fire-proximity suit in hot area | critical | PPE model (`no_fire_suit`), or inferred (≥ 110 px) | The default `hot_process` zone requires it |
+| `no_harness` | No safety harness at height | critical | PPE model (`no_harness`), or inferred (≥ 140 px) | The default `height` zone requires it |
+| `no_safety_shoes` | No safety shoes | low | PPE model (`no_safety_shoes`, `no_boots`), or inferred (≥ 140 px, feet inside the frame) | Feet hidden behind objects can look "not seen" |
 
 PPE findings are keyed per track, but the cooldown also uses the key `"<type>:<zone_id>"`. A finding that comes from `global_ppe` has `zone_id=""`, so it is de-duplicated across the whole view: a second person without a helmet within the cooldown raises no new event.
 
-> **Important:** a PPE item can only become False when the model detects a *negative* class. A missing positive detection never counts. With the class list documented in `training/ppe_classes.txt`, only `no_helmet`, `no_vest` and `no_gloves` can fire.
+> **How "missing" is decided (`ppe.coverage`, `Engine.ppe_coverage`):**
+> - **direct**: the model has a negative class for the item. It is False when that class is detected.
+> - **absence**: the model has only a positive class for the item, and `ppe_infer_missing` is on (the default). The observation is False with confidence `ppe.ABSENCE_CONF` (0.5) when all of these hold:
+>   - no positive detection is assigned to the person;
+>   - the person is at least `ppe.ABSENCE_MIN_PX[item]` tall;
+>   - the person's box and the item's body band are fully inside the frame.
+>
+>   This is not done on IR images. The usual 3-of-4 s and ≥ 70 % voting and the hold time still apply.
+> - Items with neither kind of class are not checkable, and the zone editor says that they will never alarm.
+>
+> The full `training/ppe_classes.txt` now has a negative class for every item, so a model trained on it checks everything directly. Models trained on the older list (helmet, vest and gloves negatives only) use absence for the rest.
 
 ## Fire (category Fire, gated by `detect_fire` / `detect_smoke`)
 

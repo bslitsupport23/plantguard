@@ -134,6 +134,12 @@ class SettingsTab(QWidget):
         self.cb_dev.setCurrentIndex(max(0, self.cb_dev.findData(s["inference_device"])))
         f.addRow("Person confidence", self.sp_conf_p)
         f.addRow("PPE confidence", self.sp_conf_ppe)
+        self.chk_infer = QCheckBox("Infer missing PPE when the model has no \"no_…\" class for an item")
+        self.chk_infer.setToolTip("Example: the model knows 'goggles' but not 'no_goggles'. With this on, a person "
+                                  "who is close enough and fully in view, but on whom no goggles are seen for "
+                                  "several seconds, raises 'No goggles'. Off: such items cannot alarm at all.")
+        self.chk_infer.setChecked(bool(s["ppe_infer_missing"]))
+        f.addRow(self.chk_infer)
         f.addRow("Fire confidence", self.sp_conf_fire)
         f.addRow("Fire: frames that must agree (of 10)", self.sp_fire_n)
         f.addRow("PPE violation must last", self.sp_viol)
@@ -383,6 +389,7 @@ class SettingsTab(QWidget):
             "learning_strictness": float(self.cb_strict.currentData()),
             "global_ppe": ",".join(k for k, c in self.glob_ppe.items() if c.isChecked()),
             "person_conf": self.sp_conf_p.value(), "ppe_conf": self.sp_conf_ppe.value(),
+            "ppe_infer_missing": self.chk_infer.isChecked(),
             "fire_conf": self.sp_conf_fire.value(), "fire_confirm_frames": self.sp_fire_n.value(),
             "violation_confirm_seconds": self.sp_viol.value(), "man_down_seconds": self.sp_down.value(),
             "alert_cooldown_seconds": self.sp_cool.value(), "detector_fps": self.sp_fps.value(),

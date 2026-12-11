@@ -33,11 +33,36 @@ CLASS_MAP = {
     "hand": ("gloves", False),
     "mask": ("mask", True), "Mask": ("mask", True), "no_mask": ("mask", False), "NO-Mask": ("mask", False),
     "ear_protection": ("ear_protection", True), "earmuffs": ("ear_protection", True),
+    "ear_muffs": ("ear_protection", True), "earplugs": ("ear_protection", True),
+    "no_ear_protection": ("ear_protection", False), "no_earmuffs": ("ear_protection", False),
     "fire_suit": ("fire_suit", True), "aluminized_suit": ("fire_suit", True),
-    "harness": ("harness", True), "no_harness": ("harness", False),
-    "safety_shoes": ("safety_shoes", True), "shoes": ("safety_shoes", True),
-    "no_safety_shoes": ("safety_shoes", False),
+    "aluminised_suit": ("fire_suit", True), "no_fire_suit": ("fire_suit", False),
+    "harness": ("harness", True), "safety_harness": ("harness", True), "no_harness": ("harness", False),
+    "safety_shoes": ("safety_shoes", True), "shoes": ("safety_shoes", True), "boots": ("safety_shoes", True),
+    "safety_boots": ("safety_shoes", True), "no_safety_shoes": ("safety_shoes", False),
+    "no_boots": ("safety_shoes", False),
 }
+
+# Positive-only items (the model knows "goggles" but has no "no_goggles"): a person that is close enough
+# and fully in view, with the item's body region inside the frame, for whom the model sees NO such item,
+# is counted as "not wearing". Rules still need >= 70 % negative votes over 4 s plus the hold time, so
+# a single missed detection never alarms. Small items need a larger person (more pixels on the item).
+ABSENCE_MIN_PX = {"helmet": 110, "vest": 110, "fire_suit": 110, "harness": 140, "safety_shoes": 140,
+                  "gloves": 160, "face_shield": 160, "mask": 180, "goggles": 200, "ear_protection": 200}
+ABSENCE_CONF = 0.5          # reported confidence of an inferred "missing" (above the default ppe_conf)
+
+
+def coverage(classes) -> dict[str, str]:
+    """item -> "direct" (the model has a negative class for it) or "absence" (positive class only:
+    missing is inferred from not seeing the item). Items not in the result cannot be checked."""
+    pos, neg = set(), set()
+    for c in classes or []:
+        m = CLASS_MAP.get(c) or CLASS_MAP.get(str(c).lower())
+        if m:
+            (pos if m[1] else neg).add(m[0])
+    cov = {i: "absence" for i in pos}
+    cov.update({i: "direct" for i in neg})
+    return cov
 
 # item -> vertical band of the person box where it is expected (fraction of height)
 REGION = {
@@ -62,8 +87,36 @@ def _assign(person_box, det_box, item) -> float:
     return 1.0 - abs(cx - (x1 + x2) / 2) / max(w, 1.0)
 
 
-def from_model(persons: list, dets: list) -> dict[int, dict[str, tuple[bool, float]]]:
-    """persons: [Track]; dets: [(box, score, cls)] -> {track_id: {item: (wearing, conf)}}"""
+def _absence_visible(box, item, frame_shape) -> bool:
+    """Is the person big enough, and the body band of `item` fully inside the frame?"""
+    x1, y1, x2, y2 = box
+    h = y2 - y1
+    if h < ABSENCE_MIN_PX.get(item, 140) or (x2 - x1) < 0.2 * h:
+        return False
+    fh, fw = frame_shape[:2]
+    a, b = REGION.get(item, (0.0, 1.0))
+    ry1, ry2 = y1 + max(0.0, a) * h, y1 + min(1.0, b) * h
+    m = 3
+    return x1 >= m and x2 <= fw - m and ry1 >= m and ry2 <= fh - m
+
+
+def from_model(persons: list, dets: list, absence_items=(), frame_shape=None
+               ) -> dict[int, dict[str, tuple[bool, float]]]:
+    """persons: [Track]; dets: [(box, score, cls)] -> {track_id: {item: (wearing, conf)}}
+
+    absence_items: positive-only items (see coverage()) for which "not seen although clearly visible"
+    counts as not wearing. Needs frame_shape to know when a body region is cut off by the image edge."""
+    out = _from_dets(persons, dets)
+    if absence_items and frame_shape is not None:
+        for t in persons:
+            got = out[t.id]
+            for item in absence_items:
+                if item not in got and _absence_visible(t.box, item, frame_shape):
+                    got[item] = (False, ABSENCE_CONF)
+    return out
+
+
+def _from_dets(persons: list, dets: list) -> dict[int, dict[str, tuple[bool, float]]]:
     out: dict[int, dict] = {t.id: {} for t in persons}
     for box, score, cls in dets:
         m = CLASS_MAP.get(cls) or CLASS_MAP.get(cls.lower())

@@ -64,7 +64,10 @@ Build/supply chain:
 
 ## 4. Functional findings from the documentation pass (not security)
 
-- **Most PPE "missing" rules cannot fire with the provided training set.** `ppe.py` / `training/ppe_classes.txt` have no negative class for fire suit, ear protection, harness, goggles, face shield, mask or safety shoes. Only helmet, vest and gloves are really detected. The zone editor does not warn about this.
+- *Fixed:* most PPE "missing" rules could not fire. Changes:
+  - every item now has a negative class, appended to `training/ppe_classes.txt` so old label indices keep their numbers;
+  - for positive-only models, a missing item is inferred when it is not seen on a clearly visible person (`ppe_infer_missing`);
+  - the zone editor shows, for each ticked item, whether it is detected directly, inferred, or never checked.
 - PPE findings outside any zone share one cooldown key: a second person without a helmet within 120 s of the first gets no separate alert (the first alert is still open).
 - `signal_lost` is raised only when `detect_camera_health` is on.
 - The hardware-encoder probe is unused (clips always use libx264).

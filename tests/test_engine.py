@@ -471,6 +471,44 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(reports._cell(None), "")
 
 
+class PpeCoverageTest(unittest.TestCase):
+    OLD_GUIDE = ["helmet", "no_helmet", "vest", "no_vest", "goggles", "face_shield", "gloves", "no_gloves", "mask",
+                 "ear_protection", "fire_suit", "harness", "safety_shoes", "person"]
+
+    def test_every_zone_item_is_reachable(self):
+        from app.engine import ppe
+        from app.engine.zones import PPE_ITEMS
+        cov = ppe.coverage(self.OLD_GUIDE)
+        self.assertEqual(set(cov), set(PPE_ITEMS))          # nothing silently uncheckable
+        self.assertEqual(cov["helmet"], "direct")
+        self.assertEqual(cov["fire_suit"], "absence")
+        full = Path(__file__).resolve().parent.parent / "training" / "ppe_classes.txt"
+        names = [c.strip() for c in full.read_text(encoding="utf-8").splitlines() if c.strip()]
+        self.assertEqual(names[:len(self.OLD_GUIDE)], self.OLD_GUIDE)   # old label indices unchanged
+        self.assertTrue(all(k == "direct" for k in ppe.coverage(names).values()))
+        self.assertEqual(set(ppe.coverage(names)), set(PPE_ITEMS))
+
+    def test_absence_inference_only_for_clearly_visible_people(self):
+        from app.engine import ppe
+        now = time.time()
+        near = person(1, (400, 100, 560, 560), now)        # 460 px tall, fully in a 1280x720 frame
+        far = person(2, (50, 300, 80, 380), now)            # 80 px - too small to judge
+        cut = person(3, (1150, 200, 1279, 719), now)        # touches the right / bottom edge
+        dets = [((440, 110, 520, 160), 0.9, "helmet")]
+        out = ppe.from_model([near, far, cut], dets, ["fire_suit", "goggles", "safety_shoes"], (720, 1280, 3))
+        self.assertEqual(out[1]["helmet"], (True, 0.9))
+        self.assertEqual(out[1]["fire_suit"][0], False)
+        self.assertEqual(out[1]["goggles"][0], False)
+        self.assertEqual(out[2], {})
+        self.assertNotIn("safety_shoes", out[3])
+        # a positive detection always wins over the inference
+        dets.append(((420, 300, 540, 500), 0.8, "fire_suit"))
+        out = ppe.from_model([near], dets, ["fire_suit"], (720, 1280, 3))
+        self.assertEqual(out[1]["fire_suit"], (True, 0.8))
+        # without absence items the old behaviour is unchanged
+        self.assertNotIn("fire_suit", ppe.from_model([near], dets[:1], (), (720, 1280, 3))[1])
+
+
 class HardeningTest(unittest.TestCase):
     def test_manifest_paths_stay_inside_the_model_folder(self):
         from app.engine.runtime import _inside

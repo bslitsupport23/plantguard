@@ -172,15 +172,19 @@ class Engine(threading.Thread):
         self.mode["device"] = ", ".join(reg.providers) if reg else "-"
         self.ready.set()
 
-    def ppe_checkable(self) -> set[str]:
+    def ppe_coverage(self) -> dict[str, str]:
+        """item -> "direct" | "absence" | "basic" for every PPE item this build can really check.
+        "absence" items are only included while ppe_infer_missing is on - without a negative class
+        they could otherwise never raise a "missing" alarm."""
         if self.ppe_model is None:
-            return set(ppe_mod.BASIC_ITEMS)
-        items = set()
-        for c in self.ppe_model.classes:
-            m = ppe_mod.CLASS_MAP.get(c) or ppe_mod.CLASS_MAP.get(c.lower())
-            if m:
-                items.add(m[0])
-        return items
+            return {i: "basic" for i in ppe_mod.BASIC_ITEMS}
+        cov = ppe_mod.coverage(self.ppe_model.classes)
+        if not self.s["ppe_infer_missing"]:
+            cov = {i: k for i, k in cov.items() if k == "direct"}
+        return cov
+
+    def ppe_checkable(self) -> set[str]:
+        return set(self.ppe_coverage())
 
     # ------------------------------------------------------------ loop
     def run(self):
@@ -273,7 +277,9 @@ class Engine(threading.Thread):
             t1 = time.perf_counter()
             if self.ppe_model is not None:
                 pd = self.ppe_model(frame, conf=float(s["ppe_conf"]))
-                obs = ppe_mod.from_model(persons, pd)
+                absent = [i for i, k in self.ppe_coverage().items() if k == "absence"]
+                # an infrared night image hides colours / reflective strips - only direct detections count
+                obs = ppe_mod.from_model(persons, pd, () if self.ir_mode else absent, frame.shape)
             else:
                 # colour checks are meaningless on an infrared (night, grey) image
                 obs = {} if self.ir_mode else ppe_mod.basic(frame, persons)

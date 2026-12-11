@@ -36,6 +36,7 @@ This page lists every key of `app/config.py` `DEFAULTS`. Settings are stored in 
 | `person_conf` | float | `0.45` | Person confidence. Detections below `0.55 ×` this value are dropped; the value itself maps to the tracker's 0.5 threshold | `Engine._step` | Settings → Detections → Person confidence |
 | `vehicle_conf` | float | `0.45` | Same, for vehicles | `Engine._step` | – |
 | `ppe_conf` | float | `0.45` | PPE model threshold; base for adaptive `conf_add` on PPE events | `Engine._step`, `EventManager._base_conf` | Settings → Detections → PPE confidence |
+| `ppe_infer_missing` | bool | `True` | For PPE items the model knows only positively (e.g. `goggles` without `no_goggles`), "not seen on a person who is close enough and fully in view" counts as missing. Off: such items cannot alarm | `Engine.ppe_coverage`, `ppe.from_model` | Settings → Detections → Infer missing PPE |
 | `fire_conf` | float | `0.40` | Fire model threshold; base for adaptive `conf_add` on Fire events | `Engine._step`, `EventManager._base_conf` | Settings → Detections → Fire confidence |
 
 ## Detections

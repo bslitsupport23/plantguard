@@ -150,7 +150,7 @@ HKCU `…\CurrentVersion\Run` value `PlantGuard` = `"<exe>" --tray` (from source
 
 ## `app/engine/pipeline.py`
 
-- `Engine(threading.Thread)`: `_load_models`, `ppe_checkable`, `run`, `_signal_lost`, `_due`, `_exclusion` (hot-process zones that are `active_now`), `_step`, `_mark_movement`, `_filter_fire`, `take_compliance`, `reset_scene_reference`, `_do_reset`, `stop`.
+- `Engine(threading.Thread)`: `_load_models`, `ppe_coverage`, `ppe_checkable`, `run`, `_signal_lost`, `_due`, `_exclusion` (hot-process zones that are `active_now`), `_step`, `_mark_movement`, `_filter_fire`, `take_compliance`, `reset_scene_reference`, `_do_reset`, `stop`.
 - Public attributes: `mode`, `problems`, `result`, `ready`, `paused`, `ir_mode`.
 - Helpers: `HogPersonDetector` (fallback: people only, scores mapped to 0.3–0.99), `Result`, `TrackView`, `DEGRADED_KEYS`, `_is_infrared`.
 - Invariant: only the engine thread touches the tracker, the rules and the analytics. UI requests go through flags.
@@ -179,10 +179,10 @@ ONNX inference.
 
 - `CLASS_MAP` maps model class names to `(item, wearing)`.
 - `REGION` gives the vertical band of the body where each item is expected.
-- `_assign()`, `from_model(persons, dets)`: a positive detection beats a negative one unless the negative is more than 0.1 more confident.
+- `coverage(classes)` (item -> "direct" or "absence"), `_assign()`, `from_model(persons, dets, absence_items, frame_shape)`: a positive detection beats a negative one unless the negative is more than 0.1 more confident; for absence items, a clearly visible person (`_absence_visible`, `ABSENCE_MIN_PX`) with no positive detection gets (False, `ABSENCE_CONF`).
 - `helmet_basic`, `vest_basic`, `basic`: HSV colour rules.
 - `BASIC_ITEMS = {"helmet","vest"}`, `MIN_PERSON_PX = 70`.
-- Invariant: an item is only ever `False` when a negative class is detected (model) or a negative colour verdict is returned (basic). A missing positive detection never produces `False`.
+- Invariant: an item is `False` when a negative class is detected, a negative colour verdict is returned (basic), or, for absence items only, when it is not seen on a clearly visible person. It is never `False` on IR images by inference.
 
 ## `app/engine/fire.py`
 

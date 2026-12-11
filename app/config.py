@@ -43,6 +43,7 @@ DEFAULTS: dict = {
     "person_conf": 0.45,
     "vehicle_conf": 0.45,
     "ppe_conf": 0.45,
+    "ppe_infer_missing": True,          # positive-only PPE classes: "not seen on a clearly visible person" = missing
     "fire_conf": 0.40,
 
     # ---- Detections (global on/off; per-zone rules live in the zone file) ----

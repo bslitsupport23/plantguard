@@ -148,6 +148,7 @@ class ZonesTab(QWidget):
         for i, (k, v) in enumerate(PPE_ITEMS.items()):
             c = QCheckBox(v)
             pl.addWidget(c, i // 1, 0)
+            c.toggled.connect(lambda *_: self._ppe_note())
             self._ppe_boxes[k] = c
         self.lbl_ppe_note = QLabel("")
         self.lbl_ppe_note.setWordWrap(True)
@@ -236,16 +237,39 @@ class ZonesTab(QWidget):
             c.setChecked(d in z.days)
         i = self.cb_sev.findData(z.severity)
         self.cb_sev.setCurrentIndex(max(0, i))
-        checkable = self.app.engine.ppe_checkable() if self.app.engine.ready.is_set() else set()
         for k, c in self._ppe_boxes.items():
+            c.blockSignals(True)
             c.setChecked(k in z.required_ppe)
-        missing = [PPE_ITEMS[k] for k in z.required_ppe if checkable and k not in checkable]
-        self.lbl_ppe_note.setText(("Needs the trained PPE model (not in this build): " + ", ".join(missing))
-                                  if missing else "")
+            c.blockSignals(False)
+        self._ppe_note()
         self.g_ppe.setVisible(not z.is_line and z.kind not in ("restricted", "pedestrian_only", "no_parking",
                                                                 "keep_clear", "equipment_spot", "emission",
                                                                 "thermal", "traffic"))
         self._fill_params(z)
+
+    def _ppe_note(self):
+        """Tell the user honestly which ticked PPE items this build can check, and how."""
+        eng = self.app.engine
+        if not eng.ready.is_set():
+            self.lbl_ppe_note.setText("")
+            return
+        cov = eng.ppe_coverage()
+        how = {"direct": "detected directly", "absence": "inferred: alarm when not seen on a clearly "
+               "visible person", "basic": "colour analysis (no PPE model)"}
+        for k, c in self._ppe_boxes.items():
+            c.setToolTip(how.get(cov.get(k), "cannot be checked by this build - never alarms"))
+        ticked = [k for k, c in self._ppe_boxes.items() if c.isChecked()]
+        never = [PPE_ITEMS[k] for k in ticked if k not in cov]
+        inferred = [PPE_ITEMS[k] for k in ticked if cov.get(k) == "absence"]
+        lines = []
+        if never:
+            lines.append("Will NEVER alarm (the PPE model in this build cannot see it"
+                         + ("" if eng.ppe_model is None else ", or 'infer missing PPE' is off") + "): "
+                         + ", ".join(never))
+        if inferred:
+            lines.append("Inferred only (model has no 'no_…' class - needs people close to the camera): "
+                         + ", ".join(inferred))
+        self.lbl_ppe_note.setText("\n".join(lines))
 
     # ------------------------------------------------------------ drawing
     def _start_draw(self):
