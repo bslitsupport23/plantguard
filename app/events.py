@@ -27,7 +27,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine.learning import INSTANT, AdaptiveTuner, LearningStore
+from .engine.learning import CRITICAL, INSTANT, AdaptiveTuner, LearningStore
 from .engine.rules import EVENT_TYPES, Finding, category, default_severity, label
 from .ffmpeg_util import LOCAL_ONLY
 from .security import crypto, shred
@@ -385,8 +385,9 @@ class EventManager:
         for f in findings:
             if f.type not in EVENT_TYPES:
                 continue
-            if self.learning is not None and self.learning.muted(f.type, f.zone_id, now):
-                continue
+            muted = self.learning is not None and self.learning.muted(f.type, f.zone_id, now)
+            if muted and f.type not in CRITICAL:
+                continue                        # critical rules are never dropped - see below
             if adapt and f.type not in INSTANT and f.type != "signal_lost":
                 tune = self.tuner.get(f.type, f.zone_id)
                 if not self._held_extra(f.key, tune.extra_hold, now):
@@ -410,6 +411,8 @@ class EventManager:
                 if v is not None and v.action != "alarm":
                     status = "suppressed" if v.action == "suppress" else "review"
                     note = v.reason
+            if muted:                           # muted critical rule: recorded + listed, no siren
+                status, note = "review", "rule muted by operator"
             with self._lock:
                 # a suppressed false alarm only silences itself - never another person in the same zone
                 # and is recorded at most once per 10 cooldowns (the evidence is only kept for audit)
@@ -540,18 +543,27 @@ class EventManager:
         for eid in ids:
             self.set_status(eid, "seen")       # silenced, NOT confirmed as real (precision / tuner untouched)
 
-    def delete(self, eid: str):
+    def delete(self, eid: str, reason: str = "operator"):
+        ev = self.db.get(eid)
         with self._lock:
             self.recent = [e for e in self.recent if e.id != eid]
         if self.evidence:
+            # one clip can be shared by several events of the same incident; it is stored under the id of
+            # the event that recorded it (clip_id). It is removed together with the LAST event using it,
+            # whichever that is - otherwise an orphaned clip would stay on disk forever.
+            owner = (getattr(ev, "clip_id", "") or eid) if ev is not None else eid
             with self.db._lock:
                 shared = self.db.db.execute("SELECT 1 FROM events WHERE clip_id=? AND id<>? LIMIT 1",
-                                            (eid, eid)).fetchone()
-            # the clip is shared with later events of the same incident - keep it for them
-            self.evidence.remove(eid, ("snap", "raw") if shared else ("snap", "raw", "clip"))
+                                            (owner, eid)).fetchone()
+            self.evidence.remove(eid, ("snap", "raw"))
+            if not shared:
+                self.evidence.remove(owner, ("clip",))
         self.db.delete(eid)
         if self.audit:
-            self.audit.append("event_deleted", event=eid)
+            # enough detail that a deleted critical alarm can still be proven to have existed
+            self.audit.append("event_deleted", event=eid, reason=reason,
+                              type=getattr(ev, "type", ""), severity=getattr(ev, "severity", ""),
+                              ts=round(getattr(ev, "ts", 0.0), 1), status=getattr(ev, "status", ""))
 
     # ------------------------------------------------------------ learning
     def teach(self, eid: str, label_: str) -> bool:
@@ -617,19 +629,26 @@ class EventManager:
         removed = 0
         if days > 0:
             for e in self.db.older_than(time.time() - days * 86400):
-                self.delete(e.id)
+                self.delete(e.id, reason="retention")
                 removed += 1
         cap = float(self.s["max_storage_gb"]) * 1e9
         if self.evidence and cap > 0:
             size = self.evidence.size_bytes()
             if size > cap:
-                for e in reversed(self.db.query(limit=100000)):
+                # oldest first, but critical evidence younger than 30 days only goes when nothing else is left
+                young = time.time() - 30 * 86400
+                old_first = list(reversed(self.db.query(limit=100000)))
+                keep = [e for e in old_first if e.severity == "critical" and e.ts > young]
+                ordered = [e for e in old_first if not (e.severity == "critical" and e.ts > young)] + keep
+                for e in ordered:
                     if size <= cap * 0.9:
                         break
-                    before = sum(self.evidence.path(e.id, p).stat().st_size
-                                 for p in ("snap", "raw", "clip") if self.evidence.path(e.id, p).exists())
-                    self.delete(e.id)
-                    size -= before
+                    files = {self.evidence.path(e.id, p) for p in ("snap", "raw", "clip")}
+                    files.add(self.evidence.path(e.clip_id or e.id, "clip"))
+                    sizes = {f: f.stat().st_size for f in files if f.exists()}
+                    self.delete(e.id, reason="storage_cap")
+                    # count only what was really removed (a shared clip stays for the other events)
+                    size -= sum(n for f, n in sizes.items() if not f.exists())
                     removed += 1
         if removed and self.audit:
             self.audit.append("retention_cleanup", removed=removed)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from html import escape as esc
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
@@ -133,19 +134,19 @@ class LiveTab(QWidget):
                 self.alerts.addItem(it)
         r = self.app.engine.result
         names = {z.id: z.name for z in self.app.zones.zones}
-        occ = ", ".join(f"{names.get(k, k)}: {v}" for k, v in r.occupancy.items() if v) or "-"
-        counters = ", ".join(f"{names.get(k, k)}: in {c['in']} / out {c['out']}" for k, c in r.counters.items()) or "-"
+        occ = ", ".join(f"{esc(str(names.get(k, k)))}: {v}" for k, v in r.occupancy.items() if v) or "-"
+        counters = ", ".join(f"{esc(str(names.get(k, k)))}: in {c['in']} / out {c['out']}" for k, c in r.counters.items()) or "-"
         health = [k.replace("camera_", "") for k, v in r.health.items() if v]
         self.lbl_now.setText(
             f"<b>People:</b> {r.persons} &nbsp; <b>Vehicles:</b> {r.vehicles}<br>"
             f"<b>In zones:</b> {occ}<br><b>Gates:</b> {counters}<br>"
-            f"<b>Camera:</b> " + ("<span style='color:#ef4444'>" + ", ".join(health) + "</span>" if health
+            f"<b>Camera:</b> " + ("<span style='color:#ef4444'>" + esc(", ".join(health)) + "</span>" if health
                                   else "<span style='color:#22c55e'>OK</span>")
-            + f" · {self.app.src.fps_measured:.0f} fps · {self.app.src.description}")
+            + f" · {self.app.src.fps_measured:.0f} fps · {esc(str(self.app.src.description))}")
         eng = self.app.engine
         if eng.ready.is_set():
             t = " · ".join(f"{k} {v:.0f} ms" for k, v in r.timings.items())
-            probs = "".join(f"<br><span style='color:#f59e0b'>⚠ {p}</span>" for p in eng.problems[:4])
+            probs = "".join(f"<br><span style='color:#f59e0b'>⚠ {esc(str(p))}</span>" for p in eng.problems[:4])
             self.lbl_engine.setText(
                 f"<b>People/vehicles:</b> {eng.mode.get('detector')}<br><b>PPE:</b> {eng.mode.get('ppe')}<br>"
                 f"<b>Fire/smoke:</b> {eng.mode.get('fire')}<br><b>Pose:</b> {eng.mode.get('pose')}<br>"

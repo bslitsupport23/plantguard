@@ -125,6 +125,12 @@ class VideoSource(threading.Thread):
     def _rtsp_url(self) -> str:
         url = str(self.s["rtsp_url"]).strip()
         lan.parse_rtsp(url)   # raises ValueError for anything that is not a private-LAN rtsp:// URL
+        if self.s["require_firewall_for_rtsp"]:
+            # FFmpeg's native sockets bypass the in-process guard; only the OS firewall rule fences them in
+            from .security import firewall
+            if not firewall.matches(lan.allowed_hosts(self.s), lan.allowed_endpoints(self.s)):
+                raise ValueError("Strict network mode: apply the Windows Firewall rule in the Security tab "
+                                 "(as administrator) before the RTSP camera is opened.")
         if self._creds and self._creds[0] and "@" not in url.split("//", 1)[-1].split("/", 1)[0]:
             from urllib.parse import quote
             user, pw = quote(self._creds[0], safe=""), quote(self._creds[1] or "", safe="")
@@ -141,7 +147,7 @@ class VideoSource(threading.Thread):
             transport = "tcp" if self.s["rtsp_transport"] != "udp" else "udp"
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                 f"rtsp_transport;{transport}|"
-                "protocol_whitelist;rtsp,rtp,tcp,udp|fflags;nobuffer|flags;low_delay")
+                "protocol_whitelist;rtsp,rtp,tcp,udp|allowed_media_types;video|fflags;nobuffer|flags;low_delay")
             params = [getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", 53), 8000,
                       getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", 54), 8000]
             try:
@@ -159,7 +165,7 @@ class VideoSource(threading.Thread):
                 raise ValueError("Replay must be a local video file.")
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "protocol_whitelist;file"
             cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG)
-            self.description = os.path.basename(path)
+            self.description = "REPLAY - NOT LIVE: " + os.path.basename(path)   # never mistaken for the camera
         else:
             idx = int(self.s["camera_index"])
             cap = cv2.VideoCapture(idx, BACKENDS.get(self.s["camera_backend"], cv2.CAP_ANY))

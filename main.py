@@ -10,6 +10,7 @@ import logging  # noqa: E402
 import os  # noqa: E402
 import logging.handlers  # noqa: E402
 import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from app import paths  # noqa: E402
 
@@ -27,13 +28,38 @@ def _fatal(msg: str):
     sys.exit(1)
 
 
+def _evidence_dirs() -> list:
+    """Default evidence folder plus the one configured in settings.json (if different)."""
+    dirs = [paths.DEFAULT_RECORDINGS_DIR]
+    try:
+        import json
+        d = json.loads(paths.SETTINGS_FILE.read_text(encoding="utf-8")).get("recordings_dir")
+        if d and Path(d) != paths.DEFAULT_RECORDINGS_DIR:
+            dirs.append(Path(d))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return dirs
+
+
+def _existing_data() -> list[str]:
+    """Signs of a previous vault on this PC (used to stop a silent 'delete vault.key -> fresh PIN' reset)."""
+    found = [p.name for p in (paths.EVENTS_DB, paths.AUDIT_FILE, paths.ZONES_FILE, paths.STATE_FILE) if p.exists()]
+    for d in _evidence_dirs():
+        try:
+            if (d / ".pgvault").exists() or any(d.glob("*.pgv")):
+                found.append(str(d))
+        except OSError:
+            pass
+    return found
+
+
 def _confirm_recovery_matches(got) -> bool:
     """Refuse silently installing a foreign key: if evidence from another
     vault exist on this PC, the recovery key must belong to them."""
     from PySide6.QtWidgets import QMessageBox
     from app.security.vault import Vault
-    marker = paths.DEFAULT_RECORDINGS_DIR / ".pgvault"
-    if not marker.exists():
+    marker = next((d / ".pgvault" for d in _evidence_dirs() if (d / ".pgvault").exists()), None)
+    if marker is None:
         return True
     existing = marker.read_text(encoding="ascii", errors="ignore").split("fingerprint")[-1].strip()
     new = Vault.recovery_fingerprint(*got)
@@ -72,8 +98,25 @@ def _open_vault(app):
             except VaultError as e:
                 _fatal(str(e))
         else:
+            leftovers = _existing_data()
+            if leftovers:
+                # vault.key is gone but evidence / audit data are here: deleting the key file must not be a
+                # quiet way to get a fresh PIN and an empty history
+                text, ok = QInputDialog.getText(
+                    None, "Previous PlantGuard data found",
+                    "The vault key is missing, but data from an earlier vault exists on this PC:\n"
+                    + "\n".join(leftovers[:6]) +
+                    "\n\nIf this was not intended, cancel and restore from your recovery key instead.\n"
+                    "A new vault cannot read the old evidence. Type NEW VAULT to confirm:",
+                    QLineEdit.EchoMode.Normal)
+                if not ok or text.strip() != "NEW VAULT":
+                    sys.exit(0)
             vault.create()
             created = True
+            if leftovers:
+                vault.set("warnings", list(vault.get("warnings", []) or []) +
+                          ["A new vault was created although data from an earlier vault existed ("
+                           + ", ".join(leftovers[:6]) + ")."])
     else:
         try:
             vault.open()

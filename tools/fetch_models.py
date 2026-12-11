@@ -31,8 +31,17 @@ CUSTOM = ROOT / "custom_models"
 YOLOX_URLS = ["https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx"]
 RTMPOSE_URLS = ["https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
                 "rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0_20230504.zip"]
-YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/"
+# pinned to a commit: a branch can move, a commit cannot (and git verifies its content by hash)
+YUNET_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/"
+             "face_detection_yunet/"
              "face_detection_yunet_2023mar.onnx")
+
+# SHA-256 of the exact files that were reviewed. A download that does not match is rejected, so a
+# compromised mirror / release asset cannot slip a different model into the exe. Update deliberately.
+PINNED = {
+    YOLOX_URLS[0]: "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
+    RTMPOSE_URLS[0]: "f7fbb6c5c11a1bb70f3d445e4ddec5d144ea89ad5649c081ef976f9b24a0b741",   # the .zip
+}
 
 
 def sha256(p: Path) -> str:
@@ -49,6 +58,11 @@ def download(url: str, min_size: int) -> bytes:
         data = r.read()
     if len(data) < min_size:
         raise ValueError(f"unexpected size {len(data)} (LFS pointer or error page?)")
+    want = PINNED.get(url)
+    got = hashlib.sha256(data).hexdigest()
+    if want and got != want:
+        raise ValueError(f"SHA-256 mismatch: got {got}, pinned {want} - refusing the file")
+    print(f"[download] {url.rsplit('/', 1)[-1]} sha256 {got}" + (" (pinned, OK)" if want else ""))
     return data
 
 
@@ -150,10 +164,14 @@ def collect_custom(manifest: dict):
 def main() -> int:
     MODELS.mkdir(exist_ok=True)
     manifest: dict = {}
-    fetch_detector(manifest)
-    fetch_pose(manifest)
+    ok_det = fetch_detector(manifest)
+    ok_pose = fetch_pose(manifest)
     fetch_yunet()
     collect_custom(manifest)
+    if os.environ.get("GITHUB_REF", "").startswith("refs/tags/") and not (ok_det and ok_pose):
+        # a release must never silently ship without its core models (or with a rejected download)
+        print("[models] release build is missing the detector or pose model - failing")
+        return 1
     (MODELS / "manifest.json").write_text(json.dumps({"format": 1, "models": manifest}, indent=2),
                                           encoding="utf-8")
     lines = [f"{sha256(p)}  {p.relative_to(MODELS).as_posix()}" for p in sorted(MODELS.rglob("*"))

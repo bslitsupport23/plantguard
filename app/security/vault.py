@@ -51,14 +51,25 @@ class StateMissing(VaultError):
     """state.mrs was deleted, damaged, or rolled back to an older copy."""
 
 
+def _counter_name(state_file: Path) -> str:
+    """The real app keeps the historic value name; any other vault (tests, a second data
+    folder) gets its own, so they never overwrite each other's counter."""
+    from ..paths import STATE_FILE
+    p = Path(state_file).resolve()
+    if str(p).lower() == str(Path(STATE_FILE).resolve()).lower():
+        return "StateGen"
+    return "StateGen-" + hashlib.sha256(str(p).lower().encode("utf-8")).hexdigest()[:16]
+
+
 class RollbackCounter:
     """Monotonic generation number kept OUTSIDE the state file (HKCU registry,
     DPAPI-protected and HMAC-bound) so that restoring an old state.mrs - to
     reset the PIN lockout or roll back the audit anchor - is detected."""
 
-    def __init__(self, protector, fallback_file: Path):
+    def __init__(self, protector, fallback_file: Path, value_name: str = "StateGen"):
         self.protector = protector
         self.file = fallback_file
+        self.name = value_name
         self.key: bytes | None = None
 
     def _mac(self, gen: int) -> bytes:
@@ -69,7 +80,7 @@ class RollbackCounter:
             import winreg
             try:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\PlantGuard") as k:
-                    return bytes(winreg.QueryValueEx(k, "StateGen")[0])
+                    return bytes(winreg.QueryValueEx(k, self.name)[0])
             except OSError:
                 return None
         return self.file.read_bytes() if self.file.exists() else None
@@ -78,7 +89,7 @@ class RollbackCounter:
         if winapi.IS_WINDOWS:
             import winreg
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\PlantGuard") as k:
-                winreg.SetValueEx(k, "StateGen", 0, winreg.REG_BINARY, blob)
+                winreg.SetValueEx(k, self.name, 0, winreg.REG_BINARY, blob)
         else:
             _atomic_write(self.file, blob)
 
@@ -97,6 +108,18 @@ class RollbackCounter:
 
     def set(self, gen: int):
         self._write_raw(self.protector.protect(gen.to_bytes(8, "big") + self._mac(gen)))
+
+    def clear(self):
+        """Remove the counter (tests / simulating an attacker deleting the registry value)."""
+        if winapi.IS_WINDOWS:
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\PlantGuard", 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.DeleteValue(k, self.name)
+            except OSError:
+                pass
+        elif self.file.exists():
+            self.file.unlink()
 
 
 # ------------------------------------------------------------ protectors
@@ -179,7 +202,8 @@ class Vault:
         self._lock = threading.RLock()
         self._master: bytes | None = None
         self._state: dict | None = None
-        self.counter = RollbackCounter(self.protector, self.state_file.with_name(".stategen"))
+        self.counter = RollbackCounter(self.protector, self.state_file.with_name(".stategen"),
+                                       _counter_name(self.state_file))
 
     # ---- lifecycle
     def exists(self) -> bool:
@@ -240,7 +264,12 @@ class Vault:
         except (OSError, crypto.IntegrityError, ValueError):
             raise StateMissing("security state is missing or was tampered with") from None
         expected = self.counter.get()
-        if expected is not None and int(state.get("gen", 0)) < expected:
+        if expected is None:
+            # the counter was written successfully before (counter_ok) but is gone or invalid now:
+            # somebody deleted it to restore an old state.mrs (reset PIN lockout / old PIN)
+            if state.get("counter_ok") and int(state.get("gen", 0)) > 1:
+                raise StateMissing("security rollback counter was removed - state cannot be trusted")
+        elif int(state.get("gen", 0)) < expected:
             raise StateMissing("security state was replaced by an older copy (rollback)")
         return state
 
@@ -254,7 +283,11 @@ class Vault:
             try:
                 self.counter.set(self._state["gen"])
             except Exception:
-                pass
+                return                          # never enforce a counter that cannot be written
+            if not self._state.get("counter_ok"):
+                self._state["counter_ok"] = True
+                data = json.dumps(self._state, sort_keys=True).encode("utf-8")
+                crypto.write_encrypted_file(self.state_file, self.state_key, data, "state")
 
     def reset_state_with_master(self):
         """After recovery: rebuild a fresh state store (PIN must be set again)."""

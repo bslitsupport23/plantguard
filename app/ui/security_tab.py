@@ -233,7 +233,7 @@ class SecurityTab(QWidget):
             ok, msg = firewall.remove_rules()
             self.app.audit.append("firewall_rules_removed", ok=ok)
         else:
-            ok, msg = firewall.add_rules(progs, set(guard.lan_hosts()))
+            ok, msg = firewall.add_rules(progs, set(guard.lan_hosts()), guard.lan_ports())
             self.app.audit.append("firewall_rules_added", ok=ok)
         QMessageBox.information(self, "Windows Firewall", msg)
         self.refresh()

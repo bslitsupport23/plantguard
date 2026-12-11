@@ -222,10 +222,11 @@ class Engine(threading.Thread):
             return True
         return False
 
-    def _exclusion(self, shape):
-        hot = [z for z in self.zones.zones if z.kind == "hot_process" and z.enabled
+    def _exclusion(self, shape, now=None):
+        # a hot-process zone only hides fire while its schedule is active (outside the shift a flame there is real)
+        hot = [z for z in self.zones.zones if z.kind == "hot_process" and z.active_now(now)
                and z.param("exclude_fire", True) and len(z.points) >= 3]
-        key = (self.zones.version, shape)
+        key = (self.zones.version, shape, tuple(z.id for z in hot))
         if key != self._ex_key:
             self._ex_key = key
             h, w = shape[:2]
@@ -287,7 +288,7 @@ class Engine(threading.Thread):
         if (s["detect_fire"] or s["detect_smoke"]) and self._due("fire", "fire_fps", now):
             t1 = time.perf_counter()
             md = self.fire_model(frame, conf=float(s["fire_conf"])) if self.fire_model is not None else None
-            self._fire_regions = self.fire.analyze(frame, self._exclusion(frame.shape), md,
+            self._fire_regions = self.fire.analyze(frame, self._exclusion(frame.shape, now), md,
                                                    smoke=bool(s["detect_smoke"]))
             self._fire_regions = self._filter_fire(self._fire_regions, persons, vehicles, degraded)
             fire_fresh = True

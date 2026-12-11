@@ -6,8 +6,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# Least privilege: the build job can only READ the repository. Only the separate
+# release job (tags only) gets write access, and it runs no third-party build code.
 permissions:
-  contents: write   # needed only to attach the exe to a tagged release
+  contents: read
 
 env:
   PYTHONUTF8: "1"
@@ -20,30 +22,31 @@ jobs:
     timeout-minutes: 75
 
     steps:
+      # Actions are pinned to full commit SHAs (a moved tag cannot inject code).
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09        # v5.1.0
+        with:
+          persist-credentials: false       # no token left in .git/config for later steps
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1    # v6.3.0
         with:
           python-version: '3.11'
-          cache: pip
 
       - name: Install build dependencies
-        shell: bash          # pwsh would ignore a failed `pip install -r` in the middle
+        shell: bash          # bash -e: a failed install fails the step
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller pip-audit
+          pip install --only-binary=:all: -r requirements.txt
+          pip install --only-binary=:all: pyinstaller==6.22.3 pip-audit==2.10.1
 
-      - name: Security scan + auto-upgrade vulnerable packages (pip-audit)
+      - name: Security scan (pip-audit, report only - tagged releases fail on fixable advisories)
         run: python tools/audit_deps.py
 
-      - name: Fetch offline models (build server only)
+      - name: Fetch offline models (hash-pinned, build server only)
         run: python tools/fetch_models.py
 
       - name: Syntax + import check (PyInstaller silently drops modules that do not compile)
-        shell: bash          # bash -e: the first failing command fails the step
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
@@ -56,33 +59,47 @@ jobs:
       - name: Build single-file exe
         run: python build_app.py
 
-      - name: Checksums and dependency list
-        shell: pwsh
+      - name: Checksums, dependency list, native component versions, licence notices
+        shell: bash
         run: |
-          $h = (Get-FileHash dist/PlantGuard.exe -Algorithm SHA256).Hash.ToLower()
-          "$h  PlantGuard.exe" | Out-File -Encoding ascii dist/SHA256SUMS.txt
-          pip freeze | Out-File -Encoding ascii dist/build-dependencies.txt
-          Get-Content dist/SHA256SUMS.txt
+          (cd dist && sha256sum PlantGuard.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          pip freeze > dist/build-dependencies.txt
+          python tools/notices.py dist
 
       - name: Upload artifact
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
         with:
           name: PlantGuard-${{ github.run_number }}
           path: |
             dist/PlantGuard.exe
             dist/SHA256SUMS.txt
             dist/build-dependencies.txt
+            dist/native-components.txt
+            dist/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # attach the exe to the GitHub release - nothing else
+    steps:
+      - name: Download the tested build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          name: PlantGuard-${{ github.run_number }}
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60   # v3.0.5
         with:
           name: PlantGuard ${{ github.ref_name }}
           files: |
             dist/PlantGuard.exe
             dist/SHA256SUMS.txt
             dist/build-dependencies.txt
+            dist/native-components.txt
+            dist/THIRD-PARTY-NOTICES.txt
           generate_release_notes: true

@@ -38,6 +38,10 @@ COCO = ["person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "t
 def _ort():
     import onnxruntime as ort  # imported lazily: big DLLs, and tests can run without it
     ort.set_default_logger_severity(3)
+    try:                       # Windows builds emit ETW telemetry events - keep everything on this PC
+        ort.disable_telemetry_events()
+    except Exception:
+        pass
     return ort
 
 
@@ -56,6 +60,34 @@ def find_model_dir() -> Path | None:
     for d in MODEL_DIRS:
         if (d / "manifest.json").exists():
             return d
+    return None
+
+
+def _inside(d: Path, rel: str) -> Path | None:
+    """`rel` as a plain file name / sub path inside d - no '..', no absolute or UNC path."""
+    rel = str(rel).replace("\\", "/")
+    if not rel or rel.startswith("/") or ":" in rel or any(part in ("", ".", "..") for part in rel.split("/")):
+        return None
+    p = (d / rel).resolve()
+    try:
+        p.relative_to(d.resolve())
+    except ValueError:
+        return None
+    return p
+
+
+def verified_model_file(pattern: str) -> Path | None:
+    """First bundled file matching `pattern` whose SHA-256 is in MODELS-SHA256.txt (e.g. the YuNet face
+    model used for export blurring). None when nothing verified exists - callers fall back."""
+    for d in MODEL_DIRS:
+        if not d.exists():
+            continue
+        hashes = _hashes(d)
+        for p in sorted(d.glob(pattern)):
+            want = hashes.get(p.name)
+            if want and crypto.file_sha256(p) == want:
+                return p
+            log.error("model file %s has no matching recorded hash - refused", p.name)
     return None
 
 
@@ -95,8 +127,10 @@ class Registry:
             return
         hashes = _hashes(self.dir)
         mpath = self.dir / "manifest.json"
-        if hashes.get("manifest.json") and crypto.file_sha256(mpath) != hashes["manifest.json"]:
-            self.problems.append("manifest.json was modified - all models refused")
+        # the manifest decides which file is loaded as what - it must itself be in the hash list
+        if not hashes.get("manifest.json") or crypto.file_sha256(mpath) != hashes["manifest.json"]:
+            self.problems.append("manifest.json is missing from MODELS-SHA256.txt or was modified - "
+                                 "all models refused")
             return
         try:
             manifest = json.loads(mpath.read_text(encoding="utf-8"))
@@ -104,7 +138,10 @@ class Registry:
             self.problems.append(f"manifest.json unreadable: {e}")
             return
         for name, spec in manifest.get("models", {}).items():
-            p = self.dir / spec["file"]
+            p = _inside(self.dir, spec.get("file", ""))
+            if p is None:
+                self.problems.append(f"{name}: unsafe file path in manifest - refused")
+                continue
             if not p.exists():
                 continue
             want = hashes.get(spec["file"].replace("\\", "/"))

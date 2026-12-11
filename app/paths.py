@@ -71,7 +71,9 @@ AUDIT_FILE = DATA_DIR / "audit.log"   # HMAC hash-chained audit log
 LIBRARY_FILE = DATA_DIR / "library.mrdb"  # encrypted SQLite image
 RUNNING_MARKER = DATA_DIR / ".running"
 
-MODEL_DIRS = [BUNDLE_DIR / "models", DATA_DIR / "models"]
+# the exe only trusts the models bundled inside it: the per-user DATA_DIR is writable by any process of
+# this user, so a manifest + hash list dropped there must not be able to replace the bundled ones
+MODEL_DIRS = [BUNDLE_DIR / "models"] + ([] if FROZEN else [DATA_DIR / "models"])
 
 # Evidence stays under %LOCALAPPDATA% by default: always a local disk, never redirected to
 # OneDrive / a network share (unlike Videos on managed PCs), and already restricted to this user.

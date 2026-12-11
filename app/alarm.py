@@ -146,6 +146,8 @@ class AlarmOutputs:
     def on_event(self, e):
         if getattr(e, "status", "new") != "new":      # auto-suppressed / review: silent
             return
+        if e.severity == "critical":
+            self.siren.muted_until = 0.0          # a NEW critical event always re-arms a silenced siren
         if self.s["alarm_sound"] and e.rank >= SEV_RANK["high"]:
             self.siren.play(e.severity)
         if e.rank >= SEV_RANK.get(str(self.s["relay_min_severity"]), 2):

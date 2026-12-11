@@ -57,6 +57,11 @@ class SettingsTab(QWidget):
         self.cb_transport = QComboBox()
         self.cb_transport.addItems(["tcp", "udp"])
         self.cb_transport.setCurrentText(str(s["rtsp_transport"]))
+        self.chk_strict_fw = QCheckBox("Strict network mode: only open the camera while the firewall rule is applied")
+        self.chk_strict_fw.setToolTip("The video decoder opens its own network sockets. With this on, PlantGuard "
+                                      "refuses to connect until the Security-tab Windows Firewall rule matches the "
+                                      "current camera IP / ports (needs administrator once).")
+        self.chk_strict_fw.setChecked(bool(s["require_firewall_for_rtsp"]))
         self.ed_file = QLineEdit(str(s["replay_file"]))
         b_file = QPushButton("Browse…")
         b_file.clicked.connect(self._pick_file)
@@ -74,6 +79,7 @@ class SettingsTab(QWidget):
         f.addRow("User", self.ed_user)
         f.addRow("Password", self.ed_pass)
         f.addRow("Transport", self.cb_transport)
+        f.addRow(self.chk_strict_fw)
         self.row_file = QWidget()
         self.row_file.setLayout(file_row)
         f.addRow("Video file", self.row_file)
@@ -84,7 +90,8 @@ class SettingsTab(QWidget):
         f.addRow(note)
         lay.addWidget(g)
         self._src_widgets = {"usb": [self.row_usb], "rtsp": [self.ed_url, self.ed_user, self.ed_pass,
-                                                              self.cb_transport], "file": [self.row_file]}
+                                                              self.cb_transport, self.chk_strict_fw],
+                             "file": [self.row_file]}
         self._form_src = f
 
         # ---------------- detections
@@ -369,6 +376,7 @@ class SettingsTab(QWidget):
             "camera_name": self.ed_cam_name.text().strip() or "Camera 1", "source_type": src,
             "camera_index": int(self.cb_usb.currentData() or 0), "rtsp_url": url if src == "rtsp" else s["rtsp_url"],
             "rtsp_transport": self.cb_transport.currentText(), "replay_file": self.ed_file.text().strip(),
+            "require_firewall_for_rtsp": self.chk_strict_fw.isChecked(),
             "low_light_enhance": self.chk_low.isChecked(),
             **{k: c.isChecked() for k, c in self.chk.items()},
             **{k: c.isChecked() for k, c in self.chk_fa.items()},
@@ -391,6 +399,7 @@ class SettingsTab(QWidget):
             "start_with_windows": self.chk_auto.isChecked(), "start_minimized": self.chk_min.isChecked(),
             "theme": self.cb_theme.currentText(),
         }
+        before = {k: s[k] for k in values}
         try:
             changed = s.update(values)
         except ValueError as e:
@@ -402,8 +411,13 @@ class SettingsTab(QWidget):
             self.app.set_rtsp_credentials(*creds_now)
             changed.append("rtsp_credentials")
         if changed:
-            self.app.audit.append("settings_changed", keys=",".join(changed)[:300])
-        src_keys = {"source_type", "camera_index", "rtsp_url", "rtsp_transport", "replay_file", "low_light_enhance",
+            # old -> new values make a weakened setting provable; secrets never go in (URL redacted)
+            def show(k, v):
+                return lan.redact(str(v)) if k == "rtsp_url" else str(v)[:60]
+            diff = "; ".join(f"{k}: {show(k, before[k])} -> {show(k, s[k])}" for k in changed if k in before)
+            self.app.audit.append("settings_changed", keys=",".join(changed)[:300], values=diff[:1500])
+        src_keys = {"source_type", "camera_index", "rtsp_url", "rtsp_transport", "require_firewall_for_rtsp",
+                    "replay_file", "low_light_enhance",
                     "rtsp_credentials", "relay_type", "relay_modbus_host"}
         if src_keys & set(changed):
             self.app.restart_source()

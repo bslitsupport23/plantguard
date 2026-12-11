@@ -28,6 +28,7 @@ DEFAULTS: dict = {
     "camera_fps": 25,
     "rtsp_url": "",                     # rtsp://user:pass@192.168.1.64:554/Streaming/Channels/101
     "rtsp_transport": "tcp",            # tcp only by default (no inbound UDP needed)
+    "require_firewall_for_rtsp": False, # strict mode: refuse the camera until the Security-tab firewall rule matches
     "replay_file": "",
     "camera_name": "Camera 1",
     "low_light_enhance": False,

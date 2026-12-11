@@ -130,6 +130,17 @@ class VaultTests(unittest.TestCase):
         with self.assertRaises(StateMissing):
             Vault(self.d / "vault.key", self.d / "state.mrs").open()
 
+    def test_deleted_rollback_counter_is_detected(self):
+        self.v.set_pin("482915")
+        self.v.counter.clear()                              # attacker deletes the registry value
+        with self.assertRaises(StateMissing):
+            Vault(self.d / "vault.key", self.d / "state.mrs").open()
+
+    def test_test_vaults_use_their_own_counter(self):
+        other = Vault(_tmp() / "vault.key", _tmp() / "state.mrs")
+        self.assertNotEqual(other.counter.name, self.v.counter.name)
+        self.assertNotEqual(self.v.counter.name, "StateGen")
+
     def test_tampered_state_is_rejected(self):
         self.v.set_pin("482915")
         for p in (self.d / "state.mrs", self.d / "state.bak"):

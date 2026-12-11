@@ -21,12 +21,32 @@ log = logging.getLogger(__name__)
 _BLOCK = 1 << 20
 
 
+_REPARSE = 0x400          # FILE_ATTRIBUTE_REPARSE_POINT (symlinks, junctions, mount points)
+
+
+def _is_link(st) -> bool:
+    import stat as _stat
+    return _stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE)
+
+
 def shred_file(path: Path, full_overwrite: bool = True) -> bool:
     path = Path(path)
     try:
-        size = path.stat().st_size
+        lst = os.lstat(path)
     except FileNotFoundError:
         return True
+    if _is_link(lst) or lst.st_nlink > 1:
+        # a planted link / hard link must not turn "delete evidence" into "overwrite some other file"
+        log.warning("not overwriting %s (link or hard link) - only removing the name", path.name)
+        try:
+            path.unlink()
+        except OSError:
+            try:
+                os.rmdir(path)          # a directory junction
+            except OSError:
+                return False
+        return True
+    size = lst.st_size
     try:
         with open(path, "r+b", buffering=0) as f:
             head = min(size, 64 * 1024)
@@ -55,10 +75,18 @@ def shred_file(path: Path, full_overwrite: bool = True) -> bool:
 
 def shred_tree(root: Path, full_overwrite: bool = True) -> bool:
     root = Path(root)
-    if not root.exists():
+    try:
+        if _is_link(os.lstat(root)):                 # never descend into a junction / symlinked folder
+            return shred_file(root, full_overwrite)
+    except FileNotFoundError:
         return True
     ok = True
-    for dirpath, _dirs, files in os.walk(root, topdown=False):
+    for dirpath, dirs, files in os.walk(root, topdown=True):
+        for d in list(dirs):                          # unlink linked sub-folders instead of walking them
+            p = Path(dirpath) / d
+            if _is_link(os.lstat(p)):
+                dirs.remove(d)
+                ok &= shred_file(p, full_overwrite)
         for name in files:
             ok &= shred_file(Path(dirpath) / name, full_overwrite)
     try:
@@ -75,7 +103,7 @@ def wipe_dir_contents(folder: Path):
     if not folder.exists():
         return
     for child in folder.iterdir():
-        if child.is_dir():
+        if child.is_dir() and not _is_link(os.lstat(child)):
             shred_tree(child)
         else:
             shred_file(child)

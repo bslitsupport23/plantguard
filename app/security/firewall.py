@@ -31,6 +31,35 @@ def _names(count: int):
             yield f"{PREFIX}-{i}-{direction}", i, direction
 
 
+PORT_PREFIX = "PlantGuard-Ports"
+
+
+def _port_rule_names():
+    """Every possible port-rule name (2 programs x 2 LAN hosts x tcp/udp) - for clean removal."""
+    for i in range(2):
+        for j in range(2):
+            for proto in ("tcp", "udp"):
+                yield f"{PORT_PREFIX}-{i}-{j}-{proto}"
+
+
+def _port_rules(programs: list[Path], ports: dict) -> list[str]:
+    """Extra block rules so the camera / relay IP is reachable on its own port(s) only."""
+    cmds = []
+    hosts = sorted(h for h, p in (ports or {}).items() if p)
+    for i, prog in enumerate(programs[:2]):
+        for j, host in enumerate(hosts[:2]):
+            if not lan.is_private_ipv4(host):
+                raise ValueError(f"not a private IPv4 address: {host}")
+            allowed = {int(p) for p in ports[host]}
+            tcp, udp = f"{PORT_PREFIX}-{i}-{j}-tcp", f"{PORT_PREFIX}-{i}-{j}-udp"
+            cmds.append(f'{_quote(NETSH)} advfirewall firewall add rule name="{tcp}" dir=out action=block '
+                        f'program={_quote(prog)} remoteip={host} protocol=TCP '
+                        f'remoteport={lan.port_complement(allowed)} enable=yes profile=any')
+            cmds.append(f'{_quote(NETSH)} advfirewall firewall add rule name="{udp}" dir=out action=block '
+                        f'program={_quote(prog)} remoteip={host} protocol=UDP enable=yes profile=any')
+    return cmds
+
+
 def rule_status() -> dict[str, bool]:
     """{rule_name: present} - works without admin rights."""
     if not winapi.IS_WINDOWS:
@@ -53,17 +82,32 @@ def is_active() -> bool:
     return bool(st) and st.get(f"{PREFIX}-0-out", False) and st.get(f"{PREFIX}-0-in", False)
 
 
-def rule_hosts() -> set[str] | None:
-    """The LAN hosts the active rule was created for (None = unknown)."""
+def _norm_ports(ports: dict | None) -> dict:
+    return {str(h): (sorted(int(p) for p in v) if v else None) for h, v in (ports or {}).items()}
+
+
+def _rule_info() -> dict | None:
     try:
-        return {h for h in _HOSTS_FILE.read_text(encoding="ascii").split() if h}
-    except OSError:
+        import json
+        return json.loads(_HOSTS_FILE.read_text(encoding="ascii"))
+    except (OSError, ValueError):
         return None
 
 
-def matches(hosts: set[str]) -> bool:
-    """Rule active AND created for exactly these hosts (camera IP changed -> stale rule)."""
-    return is_active() and rule_hosts() == set(hosts)
+def rule_hosts() -> set[str] | None:
+    """The LAN hosts the active rule was created for (None = unknown)."""
+    info = _rule_info()
+    return set(info.get("hosts", [])) if isinstance(info, dict) else None
+
+
+def matches(hosts: set[str], ports: dict | None = None) -> bool:
+    """Rule active AND created for exactly these hosts / ports (camera IP changed -> stale rule)."""
+    info = _rule_info()
+    if not isinstance(info, dict) or set(info.get("hosts", [])) != set(hosts):
+        return False
+    if ports is not None and info.get("ports") != _norm_ports(ports):
+        return False
+    return is_active()
 
 
 def _quote(p: Path) -> str:
@@ -82,7 +126,7 @@ def remote_spec(hosts: set[str]) -> str:
     return lan.complement_ranges(set(hosts)) + "," + _V6_ALL
 
 
-def add_rules(programs: list[Path], lan_hosts: set[str]) -> tuple[bool, str]:
+def add_rules(programs: list[Path], lan_hosts: set[str], lan_ports: dict | None = None) -> tuple[bool, str]:
     if not winapi.IS_WINDOWS:
         return False, "Windows only."
     out_remote = remote_spec(set(lan_hosts))
@@ -93,6 +137,9 @@ def add_rules(programs: list[Path], lan_hosts: set[str]) -> tuple[bool, str]:
         cmds.append(f'{_quote(NETSH)} advfirewall firewall delete rule name="{name}" >nul 2>&1')
         cmds.append(f'{_quote(NETSH)} advfirewall firewall add rule name="{name}" dir={direction} '
                     f'action=block program={_quote(prog)} remoteip={remote} enable=yes profile=any')
+    for name in _port_rule_names():
+        cmds.append(f'{_quote(NETSH)} advfirewall firewall delete rule name="{name}" >nul 2>&1')
+    cmds += _port_rules(programs, lan_ports or {})
     script = " & ".join(cmds)
     code = winapi.run_elevated(str(CMD), f'/s /c "{script}"')
     if code == -winapi.ERROR_CANCELLED:
@@ -100,7 +147,9 @@ def add_rules(programs: list[Path], lan_hosts: set[str]) -> tuple[bool, str]:
     ok = is_active()
     if ok:
         try:
-            _HOSTS_FILE.write_text(" ".join(sorted(lan_hosts)), encoding="ascii")
+            import json
+            _HOSTS_FILE.write_text(json.dumps({"hosts": sorted(lan_hosts), "ports": _norm_ports(lan_ports)}),
+                                   encoding="ascii")
         except OSError:
             pass
     who = ", ".join(sorted(lan_hosts)) or "nothing (fully offline)"
@@ -112,7 +161,7 @@ def remove_rules() -> tuple[bool, str]:
     if not winapi.IS_WINDOWS:
         return False, "Windows only."
     cmds = [f'{_quote(NETSH)} advfirewall firewall delete rule name="{name}" >nul 2>&1'
-            for name, _i, _d in _names(2)]
+            for name in [n for n, _i, _d in _names(2)] + list(_port_rule_names())]
     code = winapi.run_elevated(str(CMD), '/s /c "' + " & ".join(cmds) + '"')
     if code == -winapi.ERROR_CANCELLED:
         return False, "The administrator prompt was cancelled."

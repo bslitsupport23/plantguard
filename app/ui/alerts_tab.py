@@ -2,6 +2,7 @@
 snapshot, encrypted clip playback and export."""
 from __future__ import annotations
 
+import html
 import time
 from pathlib import Path
 
@@ -207,13 +208,17 @@ class AlertsTab(QWidget):
             pm.loadFromData(data, "JPG")
             self.snap.setPixmap(pm.scaled(self.snap.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
+        # every user-controlled text is escaped: an <img src=\\host\share> in a zone name or comment
+        # would otherwise make Qt open an SMB connection (NTLM hash leak, traffic outside the allow-list)
+        esc = html.escape
         self.info.setText(
-            f"<b>{e.label}</b> &nbsp; <span style='color:{SEV_COL.get(e.severity, '#888')}'>"
-            f"{e.severity.upper()}</span><br>{e.stamp} · {e.camera} · {e.zone_name or 'whole view'}<br>"
-            f"{e.detail}{' · confidence %.0f%%' % (e.confidence * 100) if e.confidence else ''}"
+            f"<b>{esc(e.label)}</b> &nbsp; <span style='color:{SEV_COL.get(e.severity, '#888')}'>"
+            f"{esc(e.severity.upper())}</span><br>{esc(e.stamp)} · {esc(e.camera)} · "
+            f"{esc(e.zone_name or 'whole view')}<br>"
+            f"{esc(e.detail)}{' · confidence %.0f%%' % (e.confidence * 100) if e.confidence else ''}"
             f"{' · person #%s' % e.track_id if e.track_id else ''}<br>"
-            f"<b>Status:</b> {STATUS_TXT.get(e.status, e.status)}"
-            + (f"<br><b>Comment:</b> {e.comment}" if e.comment else ""))
+            f"<b>Status:</b> {esc(STATUS_TXT.get(e.status, e.status))}"
+            + (f"<br><b>Comment:</b> {esc(e.comment)}" if e.comment else ""))
 
     def _status(self, status: str):
         e = self.current()
@@ -239,8 +244,13 @@ class AlertsTab(QWidget):
         if not ok:
             return
         secs = dict(MUTE_CHOICES)[choice]
+        from ..engine.learning import CRITICAL
+        if e.type in CRITICAL and secs > 3600:
+            secs, choice = 3600, "1 hour (the maximum for a critical rule)"
         self.app.events.mute(e.type, e.zone_id, secs)
-        self.win.statusBar().showMessage(f"{e.label} muted in {where} for {choice}. Undo: Settings → False-alarm learning.", 8000)
+        extra = " Critical events still appear as 'Check' while muted." if e.type in CRITICAL else ""
+        self.win.statusBar().showMessage(f"{e.label} muted in {where} for {choice}.{extra} Undo: Settings → "
+                                         "False-alarm reduction & learning.", 10000)
 
     def _comment(self):
         e = self.current()
@@ -290,15 +300,27 @@ class AlertsTab(QWidget):
             if snap:
                 base.with_suffix(".jpg").write_bytes(snap)
                 n += 1
+        clip_unblurred = False
         if self.app.events.clip_ready(e):
-            out = base.with_suffix(".mp4")
-            self.app.evidence.decrypt_to(e.clip_id, "clip", out)
-            n += 1
+            # the video itself cannot be face-blurred here: with blurring on, ask instead of silently
+            # exporting identifiable faces, and record the decision in the audit log
+            if not self.app.s["blur_faces_in_exports"] or QMessageBox.question(
+                    self, "Export clip",
+                    "Face blurring is on, but the video clip can only be exported UNBLURRED (faces are "
+                    "recognisable).\n\nExport the clip anyway?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                out = base.with_suffix(".mp4")
+                self.app.evidence.decrypt_to(e.clip_id, "clip", out)
+                n += 1
+                clip_unblurred = bool(self.app.s["blur_faces_in_exports"])
         base.with_suffix(".txt").write_text(
             f"PlantGuard safety event\nTime: {e.stamp}\nCamera: {e.camera}\nEvent: {e.label}\n"
             f"Severity: {e.severity}\nZone: {e.zone_name}\nDetail: {e.detail}\nStatus: {e.status}\n"
             f"Comment: {e.comment}\nEvent id: {e.id}\n", encoding="utf-8")
-        self.app.audit.append("evidence_exported", event=e.id, files=n + 1)
+        self.app.audit.append("evidence_exported", event=e.id, files=n + 1,
+                              blurred_snapshot=bool(self.app.s["blur_faces_in_exports"]),
+                              clip_exported_unblurred=clip_unblurred)
         QMessageBox.information(self, "Export", f"Exported {n + 1} file(s) to {folder}.")
 
     def _delete(self):
@@ -320,9 +342,8 @@ def _blur_faces(jpeg: bytes) -> bytes:
         return jpeg
     faces = []
     try:
-        from ..paths import MODEL_DIRS
-        yunet = next((p for d in MODEL_DIRS if d.exists() for p in sorted(d.glob("face_detection_yunet*.onnx"))),
-                     None)
+        from ..engine.runtime import verified_model_file
+        yunet = verified_model_file("face_detection_yunet*.onnx")     # hash-checked like every other model
         if yunet is not None:
             det = cv2.FaceDetectorYN.create(str(yunet), "", (img.shape[1], img.shape[0]), 0.6, 0.3, 5000)
             _ok, f = det.detect(img)

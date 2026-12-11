@@ -47,6 +47,7 @@ _NET_DLLS = ("ws2_32", "wsock32", "winhttp", "wininet", "urlmon", "mswsock", "dn
              "iphlpapi", "wsnmp32", "rasapi32", "libcurl", "libssl")
 
 _lan_hosts: frozenset = frozenset()   # private IPv4 literals the app may connect to (camera, relay)
+_lan_ports: dict = {}                  # ip -> allowed ports (missing / None = any port)
 _installed = False
 _allowed_exes: set[str] = set()
 _startfile_dirs: set[str] = set()
@@ -100,6 +101,17 @@ def set_lan_hosts(hosts):
     log.info("LAN allow-list: %s", ", ".join(sorted(_lan_hosts)) or "(none - fully offline)")
 
 
+def set_lan_ports(ports: dict):
+    """Per-host port allow-list, e.g. {"192.168.1.64": {554}, "192.168.1.50": {502}}."""
+    global _lan_ports
+    _lan_ports = {str(k): (frozenset(int(p) for p in v) if v is not None else None)
+                  for k, v in (ports or {}).items()}
+
+
+def lan_ports() -> dict:
+    return dict(_lan_ports)
+
+
 def lan_hosts() -> frozenset:
     return _lan_hosts
 
@@ -111,7 +123,10 @@ def _lan_ok(event: str, args) -> bool:
     try:
         if event in ("socket.connect", "socket.sendto"):
             addr = args[1]
-            return isinstance(addr, tuple) and str(addr[0]) in _lan_hosts
+            if not (isinstance(addr, tuple) and str(addr[0]) in _lan_hosts):
+                return False
+            allowed = _lan_ports.get(str(addr[0]))
+            return allowed is None or (len(addr) > 1 and int(addr[1]) in allowed)
         if event == "socket.getaddrinfo":
             return str(args[0]) in _lan_hosts
     except Exception:
@@ -185,6 +200,8 @@ def _hook(event: str, args):
             family = args[1]
         except Exception:
             family = None
+        if family == -1:                   # -1 = "default", which CPython turns into AF_INET
+            family = getattr(socket, "AF_INET", 2)
         if family in _INET and not (_lan_hosts and family == getattr(socket, "AF_INET", 2)):
             blocked = ("network", "socket() for internet family")
     elif event == "subprocess.Popen":

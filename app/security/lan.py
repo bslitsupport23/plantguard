@@ -86,6 +86,38 @@ def allowed_hosts(settings) -> set[str]:
     return hosts
 
 
+def allowed_endpoints(settings) -> dict[str, set[int] | None]:
+    """Allowed ports per LAN host. None = any port: RTSP over UDP negotiates random RTP ports.
+    With TCP transport (default) everything runs over the single RTSP port."""
+    out: dict[str, set[int] | None] = {}
+    if settings.get("source_type") == "rtsp":
+        try:
+            ip, port = parse_rtsp(settings.get("rtsp_url", ""))
+            out[ip] = None if str(settings.get("rtsp_transport", "tcp")) == "udp" else {port}
+        except ValueError:
+            pass
+    if settings.get("relay_type") == "modbus":
+        h = str(settings.get("relay_modbus_host", "")).strip()
+        if is_private_ipv4(h):
+            if h in out:
+                out[h] = None if out[h] is None else out[h] | {502}
+            else:
+                out[h] = {502}
+    return out
+
+
+def port_complement(ports: set[int]) -> str:
+    """netsh remoteport ranges covering every TCP port EXCEPT the given ones."""
+    ranges, start = [], 1
+    for p in sorted(x for x in ports if 1 <= x <= 65535):
+        if p > start:
+            ranges.append(f"{start}-{p - 1}" if p - 1 > start else str(start))
+        start = p + 1
+    if start <= 65535:
+        ranges.append(f"{start}-65535" if start < 65535 else "65535")
+    return ",".join(ranges)
+
+
 def complement_ranges(hosts: set[str]) -> str:
     """IPv4 ranges covering everything EXCEPT the given hosts, in netsh syntax.
     Used for a firewall block rule (block rules always win over allow rules on

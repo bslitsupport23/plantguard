@@ -39,14 +39,21 @@ def summarize(events, stats: dict[str, dict[str, float]] | None = None) -> dict:
             "person_hours": observed / 3600.0, "suppressed": suppressed}
 
 
+def _cell(v) -> str:
+    """Neutralise spreadsheet formulas: a zone name or comment such as =HYPERLINK(...) or
+    =WEBSERVICE(...) would run when the CSV is opened in Excel (and could reach the network)."""
+    s = str(v if v is not None else "")
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
 def to_csv(events) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["time", "camera", "category", "type", "severity", "zone", "detail", "confidence", "status",
                 "comment", "event_id"])
     for e in sorted(events, key=lambda x: x.ts):
-        w.writerow([e.stamp, e.camera, e.category, e.label, e.severity, e.zone_name, e.detail,
-                    f"{e.confidence:.2f}", e.status, e.comment, e.id])
+        w.writerow([_cell(v) for v in (e.stamp, e.camera, e.category, e.label, e.severity, e.zone_name, e.detail,
+                                       f"{e.confidence:.2f}", e.status, e.comment, e.id)])
     return buf.getvalue()
 
 

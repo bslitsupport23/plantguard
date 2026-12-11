@@ -74,10 +74,11 @@ class AppState:
         """Only the configured LAN camera / relay may be reached - nothing else."""
         hosts = lan.allowed_hosts(self.s)
         guard.set_lan_hosts(hosts)
+        guard.set_lan_ports(lan.allowed_endpoints(self.s))
         if self.s["source_type"] == "rtsp" and hosts:
             try:
                 from .security import firewall
-                if not firewall.matches(hosts):
+                if not firewall.matches(hosts, lan.allowed_endpoints(self.s)):
                     self.notice("Recommended: enable (or re-apply after changing the camera IP) the Windows Firewall rule in the Security tab. The video decoder "
                                 "opens its own network connections; the firewall rule guarantees it can only reach "
                                 "the camera.")

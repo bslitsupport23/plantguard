@@ -1,14 +1,18 @@
 # Everything below is installed ONLY on the GitHub build server and bundled
 # into PlantGuard.exe. Nothing is installed on the PC that runs the app.
 #
-# Licences: all permissive or LGPL (dynamically linked) - no AGPL / GPL code.
-# Lower bounds are security floors; CI resolves the newest compatible versions,
-# scans them with pip-audit, and publishes the exact list (build-dependencies.txt).
+# Licences: Python packages are permissive or LGPL (Qt, FFmpeg DLLs - dynamically linked).
+# EXCEPTION: the ffmpeg.exe shipped by imageio-ffmpeg is a GPLv3 build; it runs as a
+# separate process (evidence clip encoding) and its licence + source offer ship with the
+# exe (dist/THIRD-PARTY-NOTICES.txt). No AGPL code.
+# Lower bounds are security floors; CI installs wheels only, scans them with pip-audit
+# (tagged releases fail on fixable advisories), records native component versions and
+# publishes the exact list (build-dependencies.txt).
 
 numpy>=1.26,<3
 opencv-python>=4.9,<5            # Apache-2.0: capture (USB / RTSP via bundled FFmpeg), image analytics, HOG
 onnxruntime-directml>=1.17       # MIT: AI inference on any DirectX 12 GPU (NVIDIA/AMD/Intel) or the CPU
 PySide6>=6.7                     # LGPL: UI, encrypted clip playback (QtMultimedia), PDF reports
 cryptography>=43                 # Apache-2.0/BSD: AES-256-GCM, HKDF
-imageio-ffmpeg>=0.5.1            # provides the ffmpeg binary (evidence clips), bundled + hash-pinned
+imageio-ffmpeg>=0.5.1            # ffmpeg.exe for evidence clips (GPLv3 build, separate process; copy verified against the bundled original)
 pyserial>=3.5                    # BSD: optional USB-serial relay for hooters / beacons

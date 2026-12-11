@@ -366,6 +366,16 @@ class LanPolicyTest(unittest.TestCase):
             attempt("internet", lambda: conn("8.8.8.8"))
             attempt("other_lan", lambda: conn("192.168.77.78"))
             attempt("dns", lambda: socket.getaddrinfo("example.com", 443))
+            guard.set_lan_ports({"192.168.77.77": {554}})
+            def conn_port(ip, port):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.3)
+                try:
+                    s.connect((ip, port))
+                finally:
+                    s.close()
+            attempt("camera_rtsp_port", lambda: conn_port("192.168.77.77", 554))
+            attempt("camera_other_port", lambda: conn_port("192.168.77.77", 80))
             attempt("ipv6", lambda: socket.socket(socket.AF_INET6, socket.SOCK_STREAM))
             print(res)
         """)
@@ -374,8 +384,22 @@ class LanPolicyTest(unittest.TestCase):
         res = eval(out.stdout.strip().splitlines()[-1])
         self.assertEqual(res["socket_offline"], "blocked")
         self.assertNotEqual(res["lan_camera"], "blocked")
-        for k in ("internet", "other_lan", "dns", "ipv6"):
+        self.assertNotEqual(res["camera_rtsp_port"], "blocked")
+        for k in ("internet", "other_lan", "dns", "ipv6", "camera_other_port"):
             self.assertEqual(res[k], "blocked", k)
+
+    def test_port_allow_list(self):
+        self.assertEqual(lan.port_complement({554}), "1-553,555-65535")
+        self.assertEqual(lan.port_complement({1, 502}), "2-501,503-65535")
+        self.assertEqual(lan.port_complement({65535}), "1-65534")
+        s = settings(source_type="rtsp", rtsp_url="rtsp://192.168.1.64:8554/live", rtsp_transport="tcp",
+                     relay_type="modbus", relay_modbus_host="192.168.1.50")
+        self.assertEqual(lan.allowed_endpoints(s), {"192.168.1.64": {8554}, "192.168.1.50": {502}})
+        s["rtsp_transport"] = "udp"                       # RTP over UDP uses negotiated ports
+        self.assertIsNone(lan.allowed_endpoints(s)["192.168.1.64"])
+        for bad in ("rtsp://evil.com" + chr(0) + "@10.0.0.5/", "rtsp://10.0.0.5/" + chr(0xE9)):
+            with self.assertRaises(ValueError):
+                lan.parse_rtsp(bad)
 
 
 class EventsTest(unittest.TestCase):
@@ -437,6 +461,43 @@ class ReportsTest(unittest.TestCase):
         self.assertAlmostEqual(s["alarm_precision"], 0.5)
         self.assertIn("no_helmet", reports.to_csv(events))
         self.assertIn("PPE compliance", reports.to_html("t", "p", s, events))
+
+    def test_csv_neutralises_formulas(self):
+        from app import reports
+        self.assertEqual(reports._cell("=HYPERLINK(1)"), "'=HYPERLINK(1)")
+        self.assertEqual(reports._cell("@SUM(A1)"), "'@SUM(A1)")
+        self.assertEqual(reports._cell("-1+2"), "'-1+2")
+        self.assertEqual(reports._cell("Bay 1"), "Bay 1")
+        self.assertEqual(reports._cell(None), "")
+
+
+class HardeningTest(unittest.TestCase):
+    def test_manifest_paths_stay_inside_the_model_folder(self):
+        from app.engine.runtime import _inside
+        d = TMP_ROOT / "models-x"
+        d.mkdir(parents=True, exist_ok=True)
+        self.assertIsNotNone(_inside(d, "detector.onnx"))
+        for bad in ("../x.onnx", "..\\x.onnx", "C:/Windows/x.onnx", "/etc/x", "//host/share/x.onnx",
+                    "a/../../x", "", "."):
+            self.assertIsNone(_inside(d, bad), bad)
+
+    def test_shred_never_overwrites_through_a_hard_link(self):
+        import os
+        from app.security import shred
+        d = TMP_ROOT / "shred-x"
+        d.mkdir(parents=True, exist_ok=True)
+        victim, link = d / "victim.txt", d / "evidence.pgv"
+        for p in (victim, link):
+            if p.exists():
+                p.unlink()
+        victim.write_bytes(b"keep me")
+        try:
+            os.link(victim, link)
+        except OSError:
+            self.skipTest("hard links not supported here")
+        self.assertTrue(shred.shred_file(link))
+        self.assertFalse(link.exists())
+        self.assertEqual(victim.read_bytes(), b"keep me")
 
 
 if __name__ == "__main__":

@@ -229,6 +229,8 @@ class LearningStore:
 
     # ------------------------------------------------------------ mutes
     def mute(self, etype: str, zone_id: str, seconds: float, reason: str = ""):
+        if etype in CRITICAL:
+            seconds = min(seconds, 3600)        # a critical rule can be quietened for 1 h at most
         with self._lock:
             self.mutes = [m for m in self.mutes if not (m.type == etype and m.zone_id == zone_id)]
             self.mutes.append(Mute(etype, zone_id or "", time.time() + seconds, reason))
@@ -261,6 +263,8 @@ class LearningStore:
         h, w = frame.shape[:2]
         nb = norm_box(box_px, w, h)
         here = [s for s in cands if _near(s.box, nb)]
+        if etype in CRITICAL:                   # a critical "false alarm" is only trusted for 7 days
+            here = [s for s in here if time.time() - s.ts < 7 * 86400]
         if not here:
             return Verdict("alarm")
         d = descriptor(frame, box_px)

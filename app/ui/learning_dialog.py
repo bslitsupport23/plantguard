@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from html import escape as esc
 
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
                                QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
@@ -67,7 +68,7 @@ class LearningDialog(QDialog):
                 self.tbl.setItem(r, c, QTableWidgetItem(v))
         tune = self.app.events.tuner.table()
         if tune:
-            parts = [f"{label(t)} / {zones.get(z, z or 'whole view')}: +{hold:.0f} s hold, +{conf:.2f} confidence "
+            parts = [f"{esc(label(t))} / {esc(zones.get(z, z or 'whole view'))}: +{hold:.0f} s hold, +{conf:.2f} confidence "
                      f"({fa} false, {tp} confirmed in 30 days)" for t, z, fa, tp, hold, conf in tune[:8]]
             self.lbl_tune.setText("<b>Adaptive sensitivity</b> (automatic, relaxes again when you confirm real "
                                   "alarms):<br>" + "<br>".join(parts))
@@ -76,7 +77,7 @@ class LearningDialog(QDialog):
         mutes = L.active_mutes()
         if mutes:
             self.lbl_mutes.setText("<b>Muted:</b> " + ", ".join(
-                f"{label(m.type)} in {zones.get(m.zone_id, m.zone_id or 'whole view')} until "
+                f"{esc(label(m.type))} in {esc(zones.get(m.zone_id, m.zone_id or 'whole view'))} until "
                 f"{time.strftime('%H:%M', time.localtime(m.until))}" for m in mutes))
         else:
             self.lbl_mutes.setText("<b>Muted:</b> nothing")

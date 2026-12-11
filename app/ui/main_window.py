@@ -246,7 +246,7 @@ class MainWindow(QMainWindow):
         a_lock = QAction("Lock now", self)
         a_lock.triggered.connect(lambda: self.lock("manual"))
         a_mute = QAction("Silence siren 5 min", self)
-        a_mute.triggered.connect(lambda: self.app.alarms.siren.mute(300))
+        a_mute.triggered.connect(self._silence_siren)
         a_quit = QAction("Quit", self)
         a_quit.triggered.connect(self._quit_app)
         for a in (a_show, a_lock, a_mute):
@@ -284,6 +284,10 @@ class MainWindow(QMainWindow):
             self.lock("hidden")
 
     # ================================================================= events
+    def _silence_siren(self):
+        self.app.alarms.siren.mute(300)
+        self.app.audit.append("siren_silenced", seconds=300, locked=bool(self.locked))
+
     def _on_event(self, e):
         self._refresh_tray()
         if e.status != "new":                          # auto-suppressed / review: listed, no pop-up
