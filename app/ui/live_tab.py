@@ -94,18 +94,23 @@ class LiveTab(QWidget):
         if not self.isVisible():
             return
         frame, _ts, seq = self.app.src.latest()
-        if frame is None:
-            self.canvas.message = (f"Camera not available: {self.app.src.error}" if self.app.src.error
-                                   else "Connecting to camera…")
-            if self.canvas.img is not None:
+        alarms = self.app.events.active_alarms()
+        banner = (f"⚠  {alarms[0].label}" + (f"  —  {alarms[0].zone_name}" if alarms[0].zone_name else "")
+                  + (f"   (+{len(alarms) - 1} more)" if len(alarms) > 1 else "")) if alarms else ""
+        if banner != self.canvas.banner:                 # also while the camera is lost
+            self.canvas.banner = banner
+            self.canvas.update()
+        if frame is None or not self.app.src.signal_ok():
+            # the source keeps its last frame on signal loss - never show it as if it were live
+            msg = (f"Camera not available: {self.app.src.error}" if self.app.src.error
+                   else "Connecting to camera…")
+            if msg != self.canvas.message or self.canvas.img is not None:
+                self.canvas.message = msg
                 self.canvas.set_frame(None)
         elif seq != self._seen_seq:
             self._seen_seq = seq
             self.canvas.result = self.app.engine.result
             self.canvas.zones = self.app.zones.zones
-            alarms = self.app.events.active_alarms()
-            self.canvas.banner = (f"⚠  {alarms[0].label}" + (f"  —  {alarms[0].zone_name}" if alarms[0].zone_name else "")
-                                  + (f"   (+{len(alarms) - 1} more)" if len(alarms) > 1 else "")) if alarms else ""
             self.canvas.set_frame(frame)
         self._slow += 1
         if self._slow % 8 == 0:

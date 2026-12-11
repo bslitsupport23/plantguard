@@ -134,6 +134,7 @@ class Engine(threading.Thread):
         self.observed_person_s = 0.0          # for PPE compliance %
         self.violation_person_s = 0.0
         self.ir_mode = False
+        self._reset_req = False
 
     # ------------------------------------------------------------ models
     def _load_models(self):
@@ -233,6 +234,8 @@ class Engine(threading.Thread):
 
     def _step(self, frame, now, seq):
         s = self.s
+        if self._reset_req:
+            self._do_reset()
         h, w = frame.shape[:2]
         timings = {}
         # ---------------- detection + tracking
@@ -387,6 +390,11 @@ class Engine(threading.Thread):
         return out
 
     def reset_scene_reference(self):
+        """Called from the UI thread - the reset itself runs on the engine thread (no race)."""
+        self._reset_req = True
+
+    def _do_reset(self):
+        self._reset_req = False
         self.analytics.health.reset_reference()
         for z in self.zones.zones:
             self.analytics.reset_zone(z.id)

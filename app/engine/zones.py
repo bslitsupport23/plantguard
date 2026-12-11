@@ -162,6 +162,15 @@ class Zone:
         return start <= cur < end if start <= end else (cur >= start or cur < end)
 
 
+def _set_aside(path: Path):
+    """An unreadable file (other vault key, damage) is renamed, never overwritten by the next save."""
+    try:
+        import os
+        os.replace(path, path.with_name(f"{path.name}.unreadable-{int(time.time())}"))
+    except OSError:
+        pass
+
+
 class ZoneSet:
     """All zones of one camera, persisted encrypted."""
 
@@ -182,6 +191,7 @@ class ZoneSet:
             self.version += 1
         except Exception as e:
             self.load_error = str(e)
+            _set_aside(self.path)
 
     @staticmethod
     def _zone(d: dict) -> Zone:

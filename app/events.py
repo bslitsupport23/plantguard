@@ -91,6 +91,7 @@ class EventDB:
         self.db.execute("PRAGMA temp_store=MEMORY")
         self.load_error: str | None = None
         self.dirty = False
+        self._save_lock = threading.Lock()
         self._load()
         self.db.executescript(_SCHEMA)
 
@@ -113,20 +114,34 @@ class EventDB:
             if p != self.path:
                 self.load_error = "event database was damaged - restored the previous copy"
             return
+        if self.load_error:
+            # unreadable with this key (other vault / damage): keep the files aside, never overwrite them
+            ts = int(time.time())
+            for p in (self.path, self.path.with_suffix(".bak")):
+                if p.exists():
+                    try:
+                        os.replace(p, p.with_name(f"{p.name}.unreadable-{ts}"))
+                    except OSError:
+                        pass
 
     def save(self):
         if not self.path:
             return
-        with self._lock:
-            blob = self.db.serialize() if hasattr(self.db, "serialize") else \
-                "\n".join(self.db.iterdump()).encode("utf-8")
-            self.dirty = False
-        if self.path.exists():
+        with self._save_lock:                       # saver thread and shutdown never write at once
+            with self._lock:
+                blob = self.db.serialize() if hasattr(self.db, "serialize") else \
+                    "\n".join(self.db.iterdump()).encode("utf-8")
+                self.dirty = False
             try:
-                os.replace(self.path, self.path.with_suffix(".bak"))
-            except OSError:
-                pass
-        crypto.write_encrypted_file(self.path, self._kek, blob, KIND_DB)
+                if self.path.exists():
+                    try:
+                        os.replace(self.path, self.path.with_suffix(".bak"))
+                    except OSError:
+                        pass
+                crypto.write_encrypted_file(self.path, self._kek, blob, KIND_DB)
+            except Exception:
+                self.dirty = True                     # retry on the next save
+                raise
 
     def insert(self, e: Event):
         with self._lock:
@@ -232,8 +247,8 @@ class EvidenceStore:
             for chunk in reader.chunks(allow_truncated=True):
                 f.write(chunk)
 
-    def remove(self, eid: str):
-        for part in ("snap", "raw", "clip"):
+    def remove(self, eid: str, parts=("snap", "raw", "clip")):
+        for part in parts:
             p = self.path(eid, part)
             if p.exists():
                 shred.shred_file(p)
@@ -308,12 +323,19 @@ class _ClipJob(threading.Thread):
         proc = ff.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         writer = self.mgr.evidence.writer(self.eid, "clip")
 
+        failed = []
+
         def pump():
             try:
                 for block in iter(lambda: proc.stdout.read(1 << 16), b""):
                     writer.write(block)
             except Exception:
                 log.exception("clip pump failed")
+                failed.append(True)
+                try:
+                    proc.kill()                  # nobody reads stdout any more - ffmpeg would block forever
+                except OSError:
+                    pass
         th = threading.Thread(target=pump, daemon=True)
         th.start()
         try:
@@ -322,9 +344,13 @@ class _ClipJob(threading.Thread):
             proc.stdin.close()
         except (BrokenPipeError, OSError):
             pass
-        code = proc.wait(timeout=120)
+        try:
+            code = proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = -1
         th.join(timeout=30)
-        if code == 0:
+        if code == 0 and not failed:
             writer.close()
             return True
         writer.abort()
@@ -370,7 +396,7 @@ class EventManager:
             with self._lock:
                 # zone-level de-dup as well, so one person walking around does not
                 # generate one alert per tracker id switch
-                keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id else [])
+                keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id or f.track_id is not None else [])
                 if any(now - self._last.get(k, -1e9) < cool for k in keys):
                     continue
             status, note = "new", ""
@@ -389,9 +415,13 @@ class EventManager:
                 # and is recorded at most once per 10 cooldowns (the evidence is only kept for audit)
                 if status == "suppressed":
                     self._last[f.key] = now + 9 * cool
+                elif status == "review":           # silent: must not hide a real alarm of someone else
+                    self._last[f.key] = now
                 else:
                     for k in keys:
                         self._last[k] = now
+                if len(self._last) > 5000:
+                    self._last = {k: t for k, t in self._last.items() if now - t < 10 * cool}
             self._create(f, frame, now, status, note)
 
     def _held_extra(self, key: str, hold: float, now: float) -> bool:
@@ -508,11 +538,17 @@ class EventManager:
         with self._lock:
             ids = [e.id for e in self.recent if e.status == "new"]
         for eid in ids:
-            self.set_status(eid, "ack")
+            self.set_status(eid, "seen")       # silenced, NOT confirmed as real (precision / tuner untouched)
 
     def delete(self, eid: str):
+        with self._lock:
+            self.recent = [e for e in self.recent if e.id != eid]
         if self.evidence:
-            self.evidence.remove(eid)
+            with self.db._lock:
+                shared = self.db.db.execute("SELECT 1 FROM events WHERE clip_id=? AND id<>? LIMIT 1",
+                                            (eid, eid)).fetchone()
+            # the clip is shared with later events of the same incident - keep it for them
+            self.evidence.remove(eid, ("snap", "raw") if shared else ("snap", "raw", "clip"))
         self.db.delete(eid)
         if self.audit:
             self.audit.append("event_deleted", event=eid)
@@ -601,8 +637,17 @@ class EventManager:
 
     def stop(self):
         self.stopping = True
+        try:
+            self._saver.join(timeout=6)
+        except RuntimeError:
+            pass
+        try:
+            self.db.save()                       # save first: clips may take a while
+        except Exception:
+            log.exception("event db save failed")
+        deadline = time.time() + 30
         for j in list(self._jobs):
-            j.join(timeout=20)
+            j.join(timeout=max(0.1, deadline - time.time()))
         try:
             self.db.save()
         except Exception:

@@ -33,7 +33,8 @@ def parse_rtsp(url: str) -> tuple[str, int]:
     raw = (url or "").strip()
     if not raw:
         raise ValueError("Enter the camera's RTSP address.")
-    if any(c in raw for c in "\r\n\t \"'<>|"):
+    # control chars (a NUL would cut the C string FFmpeg receives), non-ASCII, quotes, backslash
+    if any(ord(c) <= 0x20 or ord(c) >= 0x7f or c in "\"'<>|\\" for c in raw):
         raise ValueError("The address contains characters that are not allowed.")
     parts = urlsplit(raw)
     if parts.scheme.lower() != "rtsp":

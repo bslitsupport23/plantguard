@@ -90,7 +90,7 @@ class Relay:
             with serial.Serial(str(self.s["relay_serial_port"]), 9600, timeout=1) as port:
                 port.write(data)
         elif kind == "modbus":
-            modbus_write_coil(str(self.s["relay_modbus_host"]), int(self.s["relay_modbus_coil"]), on)
+            modbus_write_coil(str(self.s["relay_modbus_host"]).strip(), int(self.s["relay_modbus_coil"]), on)
 
     def pulse(self):
         if self.s["relay_type"] == "none":
@@ -116,7 +116,18 @@ class Relay:
                         self.last_error = str(e)
         threading.Thread(target=work, daemon=True, name="Relay").start()
 
+    def release(self):
+        """Switch the hooter / beacon off at exit - a latched relay would sound until power-cycled."""
+        if self.s["relay_type"] == "none" or not self._off_at:
+            return
+        try:
+            self._set(False)
+        except Exception as e:
+            log.warning("relay off at exit failed: %s", e)
+
     def test(self) -> str:
+        if self.s["relay_type"] == "none":
+            return "No relay configured - choose USB-serial or Modbus first."
         try:
             self._set(True)
             time.sleep(1.0)

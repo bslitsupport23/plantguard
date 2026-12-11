@@ -353,6 +353,7 @@ class MainWindow(QMainWindow):
         if self._tick % 4 == 0:
             for text in self.app.pop_notices():
                 if self.tray:
+                    self._notify_event = None          # a click on this notice must not open an old alert
                     self.tray.showMessage(branding.PRODUCT, text, QSystemTrayIcon.MessageIcon.Information, 5000)
                 else:
                     self.statusBar().showMessage(text, 8000)
@@ -362,6 +363,7 @@ class MainWindow(QMainWindow):
         if self.tray and self.tray.isVisible():
             self.hide_to_tray()
             if not self._tray_hint_shown:
+                self._notify_event = None          # a click on this notice must not open an old alert
                 self.tray.showMessage(branding.PRODUCT, "Still monitoring in the tray. Right-click the icon to quit.",
                                       QSystemTrayIcon.MessageIcon.Information, 4000)
                 self._tray_hint_shown = True

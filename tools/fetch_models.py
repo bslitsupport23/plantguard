@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import sys
 import urllib.request
@@ -131,8 +132,14 @@ def collect_custom(manifest: dict):
             lic = str(spec.get("licence", "")).upper()
             if "AGPL" in lic or "GPL" in lic.replace("LGPL", ""):
                 raise ValueError(f"licence {lic} not allowed")
-            shutil.copyfile(onnx, MODELS / f"{name}.onnx")
-            _check_onnx(MODELS / f"{name}.onnx")
+            tmp = MODELS / f"{name}.onnx.new"      # check a copy - a rejected file must not replace a good one
+            shutil.copyfile(onnx, tmp)
+            try:
+                _check_onnx(tmp)
+            except Exception:
+                tmp.unlink(missing_ok=True)
+                raise
+            os.replace(tmp, MODELS / f"{name}.onnx")
             spec["file"] = f"{name}.onnx"
             manifest[name] = spec
             print(f"[{name}] OK custom model, {len(spec['classes'])} classes")

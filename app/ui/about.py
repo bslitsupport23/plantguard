@@ -32,7 +32,7 @@ def make_splash() -> QSplashScreen:
     p.drawText(192, 170, branding.version_line())
     p.setPen(QColor("#8fb0e8"))
     p.setFont(QFont("Segoe UI", 9))
-    p.drawText(192, 205, "🔒  Encrypted · 100% offline · on-device transcription")
+    p.drawText(192, 205, "🔒  Encrypted · 100% offline · on-device AI")
     p.end()
     s = QSplashScreen(pm, Qt.WindowType.WindowStaysOnTopHint)
     s.setFont(QFont("Segoe UI", 9))

@@ -171,6 +171,9 @@ class Settings:
             except (OSError, ValueError):
                 self.tampered = True
                 return
+            if not isinstance(stored, dict):
+                self.tampered = True
+                return
             mac = stored.pop("_mac", None)
             if self._mac is not None:
                 if mac is None or not hmac.compare_digest(str(mac), self._mac(_canon(stored))):

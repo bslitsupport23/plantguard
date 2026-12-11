@@ -18,7 +18,7 @@ from .player import PlayerDialog
 SEV_COL = {"critical": "#dc2626", "high": "#ea580c", "medium": "#ca8a04", "low": "#2563eb"}
 PERIODS = [("Last 24 hours", 86400), ("Last 7 days", 7 * 86400), ("Last 30 days", 30 * 86400),
            ("Last 90 days", 90 * 86400), ("All", 0)]
-STATUS_TXT = {"new": "New", "ack": "Confirmed", "false_alarm": "False alarm", "review": "Check (no siren)",
+STATUS_TXT = {"new": "New", "ack": "Confirmed", "seen": "Acknowledged", "false_alarm": "False alarm", "review": "Check (no siren)",
               "suppressed": "Auto-suppressed (learned)"}
 MUTE_CHOICES = [("15 minutes", 900), ("1 hour", 3600), ("4 hours", 4 * 3600), ("Until end of shift (8 h)", 8 * 3600)]
 STATUS_FG = {"new": "#f59e0b", "review": "#f59e0b", "suppressed": "#6b7280", "false_alarm": "#6b7280"}
@@ -123,13 +123,17 @@ class AlertsTab(QWidget):
         super().showEvent(e)
         self.refresh()
 
+    def _recent_key(self):
+        r = self.app.events.recent              # capped at 50 - compare the newest entry, not the length
+        return (r[0].id, r[0].status, r[0].has_clip, len(r)) if r else None
+
     def _auto(self):
-        if self.isVisible() and len(self.app.events.recent) != self._last_n:
+        if self.isVisible() and self._recent_key() != self._last_n:
             self.refresh()
 
     # ------------------------------------------------------------ list
     def refresh(self):
-        self._last_n = len(self.app.events.recent)
+        self._last_n = self._recent_key()
         secs = PERIODS[self.cb_period.currentIndex()][1]
         since = time.time() - secs if secs else 0.0
         cur = self.current()
@@ -192,6 +196,7 @@ class AlertsTab(QWidget):
             return
         self.b_play.setEnabled(self.app.events.clip_ready(e))
         data = None
+        self.snap.setText("No snapshot for this event")     # clears the previous picture
         if e.has_snap:
             try:
                 data = self.app.evidence.get(e.id, "snap")
@@ -202,8 +207,6 @@ class AlertsTab(QWidget):
             pm.loadFromData(data, "JPG")
             self.snap.setPixmap(pm.scaled(self.snap.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                           Qt.TransformationMode.SmoothTransformation))
-        elif not e.has_snap:
-            self.snap.setText("No snapshot for this event")
         self.info.setText(
             f"<b>{e.label}</b> &nbsp; <span style='color:{SEV_COL.get(e.severity, '#888')}'>"
             f"{e.severity.upper()}</span><br>{e.stamp} · {e.camera} · {e.zone_name or 'whole view'}<br>"
@@ -252,7 +255,9 @@ class AlertsTab(QWidget):
         e = self.current()
         if not e or not self.app.events.clip_ready(e):
             return
-        PlayerDialog(self.app, e, e.clip_id, self).exec()
+        dlg = PlayerDialog(self.app, e, e.clip_id, self)
+        dlg.exec()
+        dlg.deleteLater()
 
     def _export(self):
         e = self.current()

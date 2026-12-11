@@ -36,6 +36,19 @@ def _fmt(ms: int) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def _shred_retry(p):
+    """An external player may still hold the decrypted copy open - keep trying for 10 min."""
+    import time
+    for _ in range(120):
+        try:
+            shred.shred_file(p)
+        except Exception:
+            pass
+        if not p.exists():
+            return
+        time.sleep(5)
+
+
 class PlayerDialog(QDialog):
     def __init__(self, app_state, event, clip_id: str, parent=None):
         super().__init__(parent)
@@ -189,4 +202,4 @@ class PlayerDialog(QDialog):
             self.player = None
         if not decrypting:
             tmp = self.tmp
-            threading.Thread(target=lambda: shred.shred_file(tmp), daemon=True, name="ShredTmp").start()
+            threading.Thread(target=_shred_retry, args=(tmp,), daemon=True, name="ShredTmp").start()

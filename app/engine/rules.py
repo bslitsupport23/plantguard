@@ -130,10 +130,15 @@ class Persistence:
         self._since: dict[str, float] = {}
         self._seen: dict[str, float] = {}
 
-    def held(self, key: str, cond: bool, now: float, seconds: float) -> bool:
+    def held(self, key: str, cond: bool, now: float, seconds: float, gap: float = 5.0) -> bool:
+        """True once `cond` has held for `seconds`. A key that was not evaluated for `gap`
+        seconds (person left the zone, became unjudgeable ...) starts timing again."""
         if not cond:
             self._since.pop(key, None)
             return False
+        last = self._seen.get(key)
+        if last is not None and now - last > gap:
+            self._since.pop(key, None)
         self._seen[key] = now
         t0 = self._since.setdefault(key, now)
         return now - t0 >= seconds
@@ -156,6 +161,7 @@ class RuleEngine:
         self.occupancy: dict[str, int] = {}
         self._crossed: dict[tuple, float] = {}
         self._gc_at = 0.0
+        self._lone_ok: dict[str, float] = {}
 
     # ================================================================ helpers
     @staticmethod
@@ -344,7 +350,14 @@ class RuleEngine:
                 out.append(Finding("crowding", f"crowd:{z.id}", zone_id=z.id, zone_name=z.name,
                                    detail=f"{len(people)} people (limit {mx})"))
             lone = float(z.param("lone_worker_minutes", 0) or 0)
-            if lone > 0 and self.p.held(f"lone:{z.id}", len(people) == 1, ctx.now, lone * 60):
+            if lone > 0:
+                n = sum(1 for t in people if t.confirmed)
+                lk = f"lone:{z.id}"
+                if n == 1:
+                    self._lone_ok[lk] = ctx.now
+                # tolerate short detection gaps / id switches over a timer of several minutes
+                alone = n <= 1 and ctx.now - self._lone_ok.get(lk, -1e9) < 5.0
+            if lone > 0 and self.p.held(f"lone:{z.id}", alone, ctx.now, lone * 60):
                 out.append(Finding("lone_worker", f"lone:{z.id}", box=people[0].box if people else None,
                                    zone_id=z.id, zone_name=z.name, detail=f"alone > {lone:.0f} min"))
         return out
@@ -370,7 +383,8 @@ class RuleEngine:
                 t.attrs["fell"] = bool(older and t.height < 0.6 * max(older))
             elif not lying:
                 t.attrs["lying_since"] = None
-            still = t.stationary_for(ctx.now, 0.25) >= down_s * 0.7
+            # "still right now"; Persistence measures how long (track history is only ~90 frames)
+            still = t.stationary_for(ctx.now, 0.25) >= min(2.0, down_s * 0.7)
             if self.p.held(key, lying and still, ctx.now, down_s):
                 out.append(Finding("man_down", key, box=t.box, track_id=t.id, conf=t.score,
                                    detail="fall detected, then no movement" if t.attrs.get("fell")
@@ -443,8 +457,9 @@ class RuleEngine:
                                            track_id=v.id, detail=v.cls))
                 elif z.kind == "no_parking":
                     lim = float(z.param("stationary_seconds", 120))
-                    if v.stationary_for(ctx.now, 0.1) >= lim:
-                        out.append(Finding("illegal_parking", f"park:{z.id}:{v.id}", box=v.box, zone_id=z.id,
+                    pk = f"park:{z.id}:{v.id}"
+                    if self.p.held(pk, v.stationary_for(ctx.now, 0.1) >= 2.0, ctx.now, lim):
+                        out.append(Finding("illegal_parking", pk, box=v.box, zone_id=z.id,
                                            zone_name=z.name, track_id=v.id, detail=f"> {lim:.0f} s"))
                 elif z.kind == "traffic":
                     mpp = float(z.param("meters_per_pixel", 0.0) or 0.0)
@@ -491,7 +506,7 @@ class RuleEngine:
             if not o.confirmed:
                 continue
             alone = all(dist(foot(p.box), foot(o.box)) > 3 * max(o.height, 40) for p in ctx.persons)
-            if o.stationary_for(ctx.now, 0.2) > 300 and alone:
+            if self.p.held(f"obj:{o.id}", o.stationary_for(ctx.now, 0.2) >= 2.0 and alone, ctx.now, 300):
                 out.append(Finding("abandoned_object", f"obj:{o.id}", box=o.box, track_id=o.id, detail=o.cls))
         return out
 

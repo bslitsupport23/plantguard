@@ -260,7 +260,7 @@ class SecurityTab(QWidget):
             for i, p in enumerate(files, 1):
                 eid, part = p.name.split(".")[0], p.name.split(".")[1] if p.name.count(".") >= 2 else "?"
                 try:
-                    for _chunk in crypto.EncryptedReader(p, kek, f"{part}:{eid}").chunks():
+                    for _chunk in crypto.EncryptedReader(p, kek, f"{part}:{eid}").chunks(allow_truncated=(part == "clip")):
                         pass
                 except Exception as e:
                     bad.append(f"{p.name}: {e}")

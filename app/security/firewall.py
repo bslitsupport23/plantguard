@@ -14,6 +14,9 @@ import subprocess
 from pathlib import Path
 
 from . import lan, winapi
+from ..paths import DATA_DIR
+
+_HOSTS_FILE = DATA_DIR / "firewall_hosts.txt"     # which LAN hosts the current rule allows
 
 log = logging.getLogger(__name__)
 NETSH = winapi.SYSTEM32 / "netsh.exe"
@@ -50,6 +53,19 @@ def is_active() -> bool:
     return bool(st) and st.get(f"{PREFIX}-0-out", False) and st.get(f"{PREFIX}-0-in", False)
 
 
+def rule_hosts() -> set[str] | None:
+    """The LAN hosts the active rule was created for (None = unknown)."""
+    try:
+        return {h for h in _HOSTS_FILE.read_text(encoding="ascii").split() if h}
+    except OSError:
+        return None
+
+
+def matches(hosts: set[str]) -> bool:
+    """Rule active AND created for exactly these hosts (camera IP changed -> stale rule)."""
+    return is_active() and rule_hosts() == set(hosts)
+
+
 def _quote(p: Path) -> str:
     s = str(p)
     if any(c in s for c in '"&|^%<>!'):
@@ -82,6 +98,11 @@ def add_rules(programs: list[Path], lan_hosts: set[str]) -> tuple[bool, str]:
     if code == -winapi.ERROR_CANCELLED:
         return False, "The administrator prompt was cancelled."
     ok = is_active()
+    if ok:
+        try:
+            _HOSTS_FILE.write_text(" ".join(sorted(lan_hosts)), encoding="ascii")
+        except OSError:
+            pass
     who = ", ".join(sorted(lan_hosts)) or "nothing (fully offline)"
     return ok, (f"Firewall rules are active. The app may only reach: {who}." if ok
                 else f"Rules were not created (exit code {code}).")

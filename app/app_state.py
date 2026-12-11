@@ -74,6 +74,15 @@ class AppState:
         """Only the configured LAN camera / relay may be reached - nothing else."""
         hosts = lan.allowed_hosts(self.s)
         guard.set_lan_hosts(hosts)
+        if self.s["source_type"] == "rtsp" and hosts:
+            try:
+                from .security import firewall
+                if not firewall.matches(hosts):
+                    self.notice("Recommended: enable (or re-apply after changing the camera IP) the Windows Firewall rule in the Security tab. The video decoder "
+                                "opens its own network connections; the firewall rule guarantees it can only reach "
+                                "the camera.")
+            except Exception:
+                pass
         if hosts != set(self.vault.get("lan_hosts", []) or []):
             self.vault.set("lan_hosts", sorted(hosts))
             self.audit.append("lan_allow_list", hosts=",".join(sorted(hosts)) or "none")
@@ -201,6 +210,14 @@ class AppState:
                 svc.stop()
             except Exception:
                 pass
+        try:
+            self.engine.join(timeout=5)       # no new events after the final save
+        except Exception:
+            pass
+        try:
+            self.alarms.relay.release()
+        except Exception:
+            pass
         self._flush_compliance()
         self.events.stop()
         shred.wipe_dir_contents(TMP_DIR)

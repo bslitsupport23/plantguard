@@ -128,7 +128,7 @@ class SceneAnalytics:
         occ = np.zeros(gray.shape, dtype=bool)          # pixels covered by people / vehicles
         for b in list(person_boxes) + list(vehicle_boxes):
             x1, y1, x2, y2 = [int(v * s) for v in b]
-            occ[max(0, y1):y2, max(0, x1):x2] = True
+            occ[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = True
 
         for z in zones:
             if z.is_line or len(z.points) < 3:

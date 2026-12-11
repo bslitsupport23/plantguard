@@ -97,6 +97,7 @@ def descriptor(frame: np.ndarray, box_px) -> np.ndarray:
         bw, bh = max(4.0, bx2 - bx1), max(4.0, by2 - by1)
         x1, y1 = int(max(0, bx1 - 0.1 * bw)), int(max(0, by1 - 0.1 * bh))
         x2, y2 = int(min(w, bx2 + 0.1 * bw)), int(min(h, by2 + 0.1 * bh))
+        x1, y1 = min(x1, w - 2), min(y1, h - 2)          # box predicted outside the frame
     crop = frame[y1:max(y1 + 2, y2), x1:max(x1 + 2, x2)]
     crop = cv2.resize(crop, (64, 64), interpolation=cv2.INTER_AREA)
     crop = cv2.GaussianBlur(crop, (3, 3), 0)           # sensor / JPEG noise must not change the signature
@@ -148,6 +149,15 @@ def norm_box(box_px, w: int, h: int) -> list:
 
 # ---------------------------------------------------------------- memory
 
+def _set_aside(path: Path):
+    """An unreadable file (other vault key, damage) is renamed, never overwritten by the next save."""
+    try:
+        import os
+        os.replace(path, path.with_name(f"{path.name}.unreadable-{int(time.time())}"))
+    except OSError:
+        pass
+
+
 class LearningStore:
     def __init__(self, path: Path | None, kek: bytes | None):
         self.path = Path(path) if path else None
@@ -169,6 +179,7 @@ class LearningStore:
             self.mutes = [Mute(**m) for m in doc.get("mutes", []) if m.get("until", 0) > time.time()]
         except Exception as e:
             self.load_error = str(e)
+            _set_aside(self.path)
 
     def save(self):
         if not self.path:

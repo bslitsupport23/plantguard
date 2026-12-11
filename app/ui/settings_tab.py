@@ -282,7 +282,9 @@ class SettingsTab(QWidget):
 
     def _learned(self):
         from .learning_dialog import LearningDialog
-        LearningDialog(self.app, self).exec()
+        dlg = LearningDialog(self.app, self)
+        dlg.exec()
+        dlg.deleteLater()
         nf, nt = self.app.learning.counts()
         self.lbl_learn.setText(f"{nf} false-alarm and {nt} real-alarm pattern(s) learned · "
                                f"{len(self.app.learning.active_mutes())} rule(s) muted")
@@ -315,7 +317,8 @@ class SettingsTab(QWidget):
             self.ed_dir.setText(p)
 
     def _test_relay(self):
-        self._save(quiet=True)
+        if not self._save(quiet=True):
+            return
         QMessageBox.information(self, "Relay", self.app.alarms.relay.test())
 
     def _export_retrain(self):
@@ -418,3 +421,4 @@ class SettingsTab(QWidget):
             if {"inference_device", "recordings_dir", "preroll_seconds", "camera_name"} & set(changed):
                 msg += " Some changes take effect after restarting the app."
             QMessageBox.information(self, "Settings", msg)
+        return True

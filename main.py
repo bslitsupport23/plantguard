@@ -257,6 +257,8 @@ def main():
         if window.tray:
             window.tray.showMessage("PlantGuard", "Safety monitoring is running in the background.",
                                     window.tray.MessageIcon.Information, 4000)
+        else:                               # no tray yet at login: never run invisible
+            window.showMinimized()
     else:
         window.show_unlocked()
 

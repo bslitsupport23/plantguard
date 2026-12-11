@@ -154,12 +154,13 @@ class EncryptedWriter:
                 self._emit(piece, False)
 
     def _emit(self, data: bytes, final: bool):
-        ct = self._aead.encrypt(_chunk_nonce(self._base, self._idx), data,
-                                _chunk_aad(self._file_id, self._idx, final))
+        idx = self._idx
+        self._idx += 1                # advance first: a failed write must never lead to nonce reuse
+        ct = self._aead.encrypt(_chunk_nonce(self._base, idx), data,
+                                _chunk_aad(self._file_id, idx, final))
         self._f.write(struct.pack(">I", len(ct)))
         self._f.write(ct)
         self._f.flush()
-        self._idx += 1
         self._last_emit = time.monotonic()
         if time.monotonic() - self._last_sync > 10:
             os.fsync(self._f.fileno())

@@ -92,6 +92,8 @@ def _hsv(img):
 
 def helmet_basic(frame, box) -> tuple[bool | None, float]:
     x1, y1, x2, y2 = [int(v) for v in box]
+    x1, y1 = max(0, x1), max(0, y1)                      # predicted boxes may leave the frame
+    x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
     h, w = y2 - y1, x2 - x1
     if h < MIN_PERSON_PX or w < 20:
         return None, 0.0
@@ -115,6 +117,8 @@ def helmet_basic(frame, box) -> tuple[bool | None, float]:
 
 def vest_basic(frame, box) -> tuple[bool | None, float]:
     x1, y1, x2, y2 = [int(v) for v in box]
+    x1, y1 = max(0, x1), max(0, y1)                      # predicted boxes may leave the frame
+    x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
     h, w = y2 - y1, x2 - x1
     if h < MIN_PERSON_PX or w < 20:
         return None, 0.0

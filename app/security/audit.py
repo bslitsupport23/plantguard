@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import logging
 import threading
 import time
@@ -50,6 +51,7 @@ class AuditLog:
         self._get_anchor = get_anchor
         self._set_anchor = set_anchor
         self._lock = threading.Lock()
+        self._drop_torn_tail()
         self._seq, self._prev = self._read_tail()
         self.startup_warning: str | None = None
         self._check_anchor()
@@ -57,6 +59,18 @@ class AuditLog:
     # ------------------------------------------------------------ internals
     def _mac(self, prev: str, body: dict) -> str:
         return hmac.new(self._key, prev.encode("ascii") + _canon(body), hashlib.sha256).hexdigest()
+
+    def _drop_torn_tail(self):
+        """A crash mid-write leaves a last line without newline; the anchor was not advanced for it,
+        so removing it is safe - otherwise the next entry would be glued onto it and the chain
+        would look tampered for ever."""
+        try:
+            with open(self.path, "rb+") as f:
+                data = f.read()
+                if data and not data.endswith(b"\n"):
+                    f.truncate(data.rfind(b"\n") + 1)
+        except OSError:
+            pass
 
     def _read_tail(self) -> tuple[int, str]:
         if not self.path.exists():
@@ -97,6 +111,7 @@ class AuditLog:
             with open(self.path, "a", encoding="ascii", newline="\n") as f:
                 f.write(line)
                 f.flush()
+                os.fsync(f.fileno())
             self._seq, self._prev = seq, mac
             try:
                 self._set_anchor({"seq": seq, "mac": mac})
@@ -117,8 +132,12 @@ class AuditLog:
                         continue
                     try:
                         rec = json.loads(raw)
+                        if not isinstance(rec, dict):
+                            raise ValueError("not an object")
                         mac = rec.pop("mac")
-                    except (ValueError, KeyError):
+                        if not isinstance(mac, str):
+                            raise ValueError("bad mac")
+                    except (ValueError, KeyError, TypeError):
                         return AuditReport(False, n, f"Line {lineno} is not a valid record.", lineno)
                     if rec.get("seq") != expected_seq or rec.get("prev") != prev:
                         return AuditReport(False, n, f"Chain broken at line {lineno} "
