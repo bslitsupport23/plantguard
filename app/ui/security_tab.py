@@ -133,6 +133,7 @@ class SecurityTab(QWidget):
         outer = QVBoxLayout(self)
         outer.addWidget(scroll)
         self._fw_active = False
+        self._audit_checked = False        # once verified, the result stays instead of the default text
 
     # ---------------------------------------------------------------- status
     def showEvent(self, e):
@@ -198,7 +199,7 @@ class SecurityTab(QWidget):
                                         "reset makes evidence unrecoverable.")
         self._set("capture", GOOD if a.s["block_screen_capture"] else WARN,
                   "On (Windows 10 2004+)" if a.s["block_screen_capture"] else "Off")
-        if not self.rows["audit"][1].text().startswith(("All", "Chain", "Line", "Log", "Last")):
+        if not self._audit_checked:
             self._set("audit", GOOD, "Hash-chained (HMAC-SHA256). Press 'Verify audit log' to check.")
         warns = list(a.vault.get("warnings", []) or [])
         if a.audit.startup_warning:
@@ -228,7 +229,10 @@ class SecurityTab(QWidget):
     def _toggle_fw(self):
         progs = [Path(sys.executable)]
         if self.app.ff.path:
-            progs.append(Path(self.app.ff.path))
+            ffp = Path(self.app.ff.path).resolve()
+            # only the bundled, hash-checked encoder gets a firewall rule - never an arbitrary path
+            if ffp.is_relative_to(Path(paths.BIN_DIR).resolve()):
+                progs.append(ffp)
         if self._fw_active:
             ok, msg = firewall.remove_rules()
             self.app.audit.append("firewall_rules_removed", ok=ok)
@@ -241,6 +245,7 @@ class SecurityTab(QWidget):
     def _verify_audit(self):
         r = self.app.audit.verify()
         self.app.audit.append("audit_verified", ok=r.ok, entries=r.entries)
+        self._audit_checked = True
         self._set("audit", GOOD if r.ok else BAD, r.message)
 
     def _verify_all(self):

@@ -141,6 +141,10 @@ class UnlockDialog(QDialog):
             self.pin.setFocus()
 
     def _try(self):
+        # Enter fires both returnPressed and the default button: the second call sees an empty field
+        # and must not count as another failed attempt (it halved the free attempts)
+        if not self.pin.text():
+            return
         ok, why = self.vault.verify_pin(self.pin.text())
         self.pin.clear()
         if ok:
@@ -207,6 +211,10 @@ class RecoveryExportDialog(QDialog):
         info.setWordWrap(True)
         lay.addWidget(info)
         form = QFormLayout()
+        # exporting the master key is more powerful than changing the PIN - it needs the PIN as well
+        self.cur_pin = _pin_edit("Current PIN") if vault.has_pin else None
+        if self.cur_pin is not None:
+            form.addRow("Current PIN:", self.cur_pin)
         self.p1 = QLineEdit()
         self.p1.setEchoMode(QLineEdit.EchoMode.Password)
         self.p2 = QLineEdit()
@@ -224,6 +232,14 @@ class RecoveryExportDialog(QDialog):
 
     def _save(self):
         a, b = self.p1.text(), self.p2.text()
+        if self.cur_pin is not None:
+            ok, why = self.vault.verify_pin(self.cur_pin.text())
+            self.cur_pin.clear()
+            if not ok:
+                self.audit.append("recovery_export_pin_failed", attempts=self.vault.failed_attempts)
+                self.msg.setText(why)
+                self.msg.setStyleSheet(_ERR)
+                return
         if len(a) < 12:
             self.msg.setText("Passphrase must be at least 12 characters (a short sentence works well).")
             self.msg.setStyleSheet(_ERR)
@@ -236,6 +252,12 @@ class RecoveryExportDialog(QDialog):
                                               str(Path.home() / "PlantGuard-recovery.mrkey"),
                                               "Recovery key (*.mrkey)")
         if not path:
+            return
+        from ..config import network_path_problem
+        problem = network_path_problem(path)
+        if problem:                         # the master key never goes to a network share
+            self.msg.setText(problem)
+            self.msg.setStyleSheet(_ERR)
             return
         try:
             self.vault.export_recovery(Path(path), a)

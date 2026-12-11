@@ -241,7 +241,7 @@ Functions: `iou`, `iou_matrix`, `foot`, `center`, `point_in_poly`, `box_overlap_
 
 Audit-hook guard; see [SECURITY-MODEL.md](SECURITY-MODEL.md).
 
-- API: `install`, `is_installed`, `set_lan_hosts`, `set_lan_ports`, `lan_hosts`, `lan_ports`, `allow_executable`, `allow_startfile_dir`, `set_block_callback`, `stats`, `allow_one_url_open` and `clear_url_open_flag` (tested, unused by the app).
+- API: `install`, `is_installed`, `set_lan_hosts`, `set_lan_ports`, `lan_hosts`, `lan_ports`, `allow_executable`, `allow_startfile_dir`, `set_block_callback`, `stats`. (The old one-shot URL-open carve-out was removed.)
 - Invariant: stdlib only, so it can be imported before any third-party module.
 
 ## `app/security/lan.py`
@@ -298,7 +298,7 @@ ctypes wrappers:
 - Drives and processes: `drive_type`, `acquire_single_instance`, `run_elevated`, `kill_children_with_me`, `process_image`, `terminate`, `find_processes`, `current_user_sid` (whoami).
 - Files and windows: `lock_file_readonly`, `exclude_from_capture` (`WDA_EXCLUDEFROMCAPTURE`).
 - Events: `create_event`, `open_event`, `set_event`, `wait_event`, `close_handle`.
-- Unused by the app: `open_url_in_browser`, `create_private_pipe`, `pipe_client_pid`, `flush_handle`.
+- Unused by the app: `create_private_pipe`, `pipe_client_pid`, `flush_handle`.
 - Constants: `SYSTEM32`, `CREATE_NO_WINDOW`, `DRIVE_*`, `ERROR_CANCELLED`.
 
 ---

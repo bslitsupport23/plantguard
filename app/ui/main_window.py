@@ -140,7 +140,11 @@ class MainWindow(QMainWindow):
         for dlg in self.findChildren(QDialog):
             if dlg.isVisible() and not isinstance(dlg, UnlockDialog):
                 dlg.reject()
-        self.hide()
+        # without a tray icon a hidden window could never be reopened: minimise instead
+        if self.tray is not None:
+            self.hide()
+        else:
+            self.showMinimized()
         self.app.audit.append("app_locked", reason=reason)
         self._refresh_tray()
 
@@ -185,14 +189,26 @@ class MainWindow(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         if self.locked:
-            QTimer.singleShot(0, self.hide)
+            if self.tray is not None:
+                QTimer.singleShot(0, self.hide)
+            elif not self.isMinimized():
+                QTimer.singleShot(0, self._unlock_or_minimize)
             return
         self.apply_capture_block()
 
+    def _unlock_or_minimize(self):
+        """No tray: the locked window lives minimised in the taskbar; restoring it asks for the PIN."""
+        if self.unlock("Unlock to open PlantGuard"):
+            self.apply_capture_block()
+        else:
+            self.showMinimized()
+
     def changeEvent(self, e):
-        if e.type() == QEvent.Type.WindowStateChange and self.isMinimized() \
-                and self.app.s["lock_on_hide"] and self.tray is not None:
-            QTimer.singleShot(0, lambda: self.lock("minimised"))
+        if e.type() == QEvent.Type.WindowStateChange:
+            if self.isMinimized() and self.app.s["lock_on_hide"] and self.tray is not None:
+                QTimer.singleShot(0, lambda: self.lock("minimised"))
+            elif self.locked and self.tray is None and not self.isMinimized() and self.isVisible():
+                QTimer.singleShot(0, self._unlock_or_minimize)
         super().changeEvent(e)
 
     # ================================================================= status bar
@@ -240,7 +256,8 @@ class MainWindow(QMainWindow):
             return
         self.tray = QSystemTrayIcon(QIcon(_tray_pixmap(False, True)), self)
         self.tray.setToolTip(branding.PRODUCT)
-        menu = QMenu()
+        menu = QMenu(self)                  # parented + referenced: never garbage-collected
+        self._tray_menu = menu
         a_show = QAction("Open (PIN)", self)
         a_show.triggered.connect(lambda: self.show_unlocked())
         a_lock = QAction("Lock now", self)

@@ -68,7 +68,7 @@ def rule_status() -> dict[str, bool]:
     for name, _i, _d in _names(2):
         try:
             r = subprocess.run([str(NETSH), "advfirewall", "firewall", "show", "rule", f"name={name}"],
-                               capture_output=True, text=True, timeout=20,
+                               capture_output=True, text=True, errors="replace", timeout=20,
                                creationflags=winapi.CREATE_NO_WINDOW)
             out[name] = r.returncode == 0 and "No rules match" not in r.stdout
         except Exception:
@@ -129,12 +129,19 @@ def remote_spec(hosts: set[str]) -> str:
 def add_rules(programs: list[Path], lan_hosts: set[str], lan_ports: dict | None = None) -> tuple[bool, str]:
     if not winapi.IS_WINDOWS:
         return False, "Windows only."
-    out_remote = remote_spec(set(lan_hosts))
+    try:
+        out_remote = remote_spec(set(lan_hosts))
+        for p in programs:
+            _quote(p)                        # raises for unsafe characters in a program path
+    except ValueError as e:
+        return False, f"Firewall rule not created: {e}"
     cmds = []
+    # always remove BOTH program pairs first: a stale ffmpeg rule with old hosts must not survive
+    for name, _i, _d in _names(2):
+        cmds.append(f'{_quote(NETSH)} advfirewall firewall delete rule name="{name}" >nul 2>&1')
     for name, i, direction in _names(len(programs)):
         prog = programs[i]
         remote = out_remote if direction == "out" else "any"
-        cmds.append(f'{_quote(NETSH)} advfirewall firewall delete rule name="{name}" >nul 2>&1')
         cmds.append(f'{_quote(NETSH)} advfirewall firewall add rule name="{name}" dir={direction} '
                     f'action=block program={_quote(prog)} remoteip={remote} enable=yes profile=any')
     for name in _port_rule_names():
@@ -144,7 +151,9 @@ def add_rules(programs: list[Path], lan_hosts: set[str], lan_ports: dict | None 
     code = winapi.run_elevated(str(CMD), f'/s /c "{script}"')
     if code == -winapi.ERROR_CANCELLED:
         return False, "The administrator prompt was cancelled."
-    ok = is_active()
+    st = rule_status()
+    # every rule that was requested must exist - a partial result is not "active"
+    ok = bool(st) and all(st.get(n, False) for n, _i, _d in _names(len(programs)))
     if ok:
         try:
             import json

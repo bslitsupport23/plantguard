@@ -41,6 +41,8 @@ class CameraHealth:
         self._good = 0
 
     def update(self, gray: np.ndarray) -> dict[str, bool]:
+        if self.ref is not None and self.ref.shape != gray.shape:
+            self.reset_reference()        # stream came back with another resolution / aspect ratio
         mean, std = float(gray.mean()), float(gray.std())
         lap = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         glare = float(np.mean(gray > 250))

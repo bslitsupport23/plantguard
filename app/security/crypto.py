@@ -214,6 +214,8 @@ def _iter_chunks(f, kek, expect_kind, allow_truncated) -> Iterator[bytes]:
             raise IntegrityError("file is truncated")
         (n,) = struct.unpack(">I", lb)
         if n < TAG or n > _MAX_CT:
+            if allow_truncated:            # crash recovery: a torn / zero-filled tail ends the file here
+                return
             raise IntegrityError("corrupt chunk length")
         ct = f.read(n)
         if len(ct) < n:

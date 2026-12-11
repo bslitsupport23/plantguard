@@ -2,6 +2,7 @@
 rules, required PPE, schedule and sensitivity of each one."""
 from __future__ import annotations
 
+import html
 import math
 
 from PySide6.QtCore import Qt, QTimer
@@ -380,7 +381,9 @@ class ZonesTab(QWidget):
 
     def _delete(self):
         z = self.cur
-        if z and QMessageBox.question(self, "Delete zone", f"Delete '{z.name}'?") == QMessageBox.StandardButton.Yes:
+        # escaped: an imported zone name must not inject rich text (<img src=\\host\share>)
+        if z and QMessageBox.question(self, "Delete zone", f"<p>Delete '{html.escape(z.name)}'?</p>") \
+                == QMessageBox.StandardButton.Yes:
             self.zs.remove(z.id)
             self.app.audit.append("zone_deleted", zone=z.id)
             self._reload_list()
@@ -393,9 +396,15 @@ class ZonesTab(QWidget):
         if problem:
             QMessageBox.warning(self, "Export", problem)
             return
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(self.zs.to_json())
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.zs.to_json())
+        except OSError as e:
+            QMessageBox.warning(self, "Export", f"Could not save the zones: {e}")
+            return
         self.app.audit.append("zones_exported")
+        QMessageBox.information(self, "Export", "Zones saved. Note: this file is NOT encrypted - it shows "
+                                                "the plant layout, keep it on approved storage only.")
 
     def _import(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import zones", "", "JSON (*.json)")

@@ -60,7 +60,7 @@ Build/supply chain:
 5. **Audit log continues after a detected break** (a warning is stored). There is no external log shipping, by design (offline).
 6. **Encrypted data files are not anchored in the vault state.** Replacing `events.pgdb` / `zones.pgz` / `learning.pgl` with an older copy of the same vault is not detected (the AEAD stops modification, not rollback).
 7. **Strict network mode is off by default.** Turning it on needs administrator rights once, for the firewall rule. Recommended for production.
-8. Modbus relay replies are not validated, and the external-player fallback, `settings.json` replay and screen-capture blocking (off by default) remain as documented in SECURITY-MODEL.md.
+8. The external-player fallback, `settings.json` replay and screen-capture blocking (off by default) remain as documented in SECURITY-MODEL.md.
 
 ## 4. Functional findings from the documentation pass (not security)
 
@@ -73,3 +73,38 @@ Build/supply chain:
 - The hardware-encoder probe is unused (clips always use libx264).
 - `APP_VERSION` is still 1.0.0.
 - Adding a comment writes an `event_<status>` audit entry.
+
+## 5. Full self-review round (v2.2.x) - fixed
+
+A second pass over every module (engine, events/data, UI, security). A file-by-file guide for human reviewers is in [REVIEW-GUIDE.md](REVIEW-GUIDE.md).
+
+**Security**
+- `guard`: the one-shot "open a URL" carve-out was removed completely (`allow_one_url_open`, `open_url_in_browser`). A LAN host with no port list is denied (fail-closed).
+- `lan.parse_rtsp`: rejects `#` anywhere and `@` in the host part.
+- `firewall.add_rules`: validates the remote list, deletes old rule pairs first, and reports success only if every requested rule exists afterwards. The Security tab only adds the bundled ffmpeg (inside `BIN_DIR`) to the rule.
+- `vault`: a non-bytes registry value is treated as missing; the lockout timer is capped; a failed rollback-counter update is stored as a warning; a broken recovery file can no longer crash the reader.
+- `shred`: after opening, the file identity (inode/device/link count) is compared with the earlier check, so a path swapped for a link is never overwritten.
+- `crypto`: with `allow_truncated`, a torn chunk length ends the file instead of raising.
+- Recovery-key export needs the current PIN and refuses network paths. A missing security state can start a new empty vault (typed `NEW VAULT`) instead of being a dead end.
+- Rich-text escaping added to the zone-delete, mute and event-delete dialogs.
+
+**Detection / events**
+- Clock jumping backwards (NTP, manual change) resets tracker, rule timers and fire/smoke votes; cooldowns tolerate it.
+- Fire detection is held back while the camera is covered, blurred, or glaring for 10 s or more.
+- The confidence gate no longer drops CRITICAL or inferred-PPE findings.
+- Vehicle proximity: a person is skipped only when clearly inside (and above the bottom of) the vehicle box.
+- Clip fps is measured from the buffer instead of assumed; a clip shared by a deleted event stays playable.
+- Event creation: listeners (siren) run even if the database or audit write fails.
+- Retention order is oldest first; `size_bytes` tolerates a vanishing file.
+- Siren: a higher-severity alarm interrupts a lower one instead of being lost. Modbus replies are checked. The relay retries the OFF command and is safe after close.
+- Zone files: bad zones are skipped on load and rejected on import; `start == end` active hours means all day.
+- The RTSP source reconnects after 10 s without a frame, not only after 25 failed reads.
+
+**UI**
+- Alerts tab: the selected row and the buttons can no longer point at different events; export failures are reported and always audited.
+- Locking without a tray icon minimises the window (it used to hide it with no way back).
+- Tray menu is parented (no garbage collection). The default player opens only once.
+- Zones / CSV exports report errors and success; zone export warns that the file is not encrypted.
+- Security tab keeps the audit-verify result instead of overwriting it.
+
+**Still residual** (see section 3 as well): a fall can break the person track; IR switching can still trigger flicker-fire; compliance uses nominal frame time; native file dialogs and long blocking calls on the UI thread; YuNet face-model hash is not pinned in the manifest; camera IPs appear in `app.log`; firewall "Enabled" check only verifies the rules exist (netsh output is localised).

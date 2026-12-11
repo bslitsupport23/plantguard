@@ -212,44 +212,6 @@ def run_elevated(exe: str, params: str, timeout_ms: int = 120_000) -> int:
 
 _sid_cache: str | None = None
 
-# Any URL opened via open_url_in_browser MUST start with one of these prefixes.
-# This is a tight allow-list so the Updates button can hand a URL off to the
-# default browser without widening into a general URL-launcher.
-_ALLOWED_URL_PREFIXES = (
-    "https://github.com/",
-)
-
-
-def open_url_in_browser(url: str) -> bool:
-    """Hand a URL off to the user's default browser via ShellExecute. Returns
-    True if the browser was successfully launched.
-
-    The URL must start with an entry in _ALLOWED_URL_PREFIXES. The parent app
-    does not itself open any network socket — Windows picks the registered
-    browser, which is a separate process. The offline guard requires the
-    caller to have called guard.allow_one_url_open() first on the same thread.
-    """
-    if not IS_WINDOWS:
-        return False
-    if not isinstance(url, str):
-        return False
-    if not any(url.startswith(p) for p in _ALLOWED_URL_PREFIXES):
-        return False
-    # Reject control chars and anything the shell could reinterpret.
-    if any(ord(c) < 0x20 for c in url) or len(url) > 1024:
-        return False
-    sei = SHELLEXECUTEINFOW()
-    sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
-    sei.fMask = 0
-    sei.lpVerb = "open"
-    sei.lpFile = url
-    sei.nShow = 1  # SW_SHOWNORMAL
-    try:
-        return bool(_shell32.ShellExecuteExW(ctypes.byref(sei)))
-    except OSError:
-        return False
-
-
 def create_private_pipe(name: str, open_mode: int, pipe_mode: int, out_size: int) -> int:
     """CreateNamedPipeW with a protected DACL that grants access ONLY to the
     current user (the default DACL lets Everyone/Anonymous read)."""
@@ -300,7 +262,7 @@ def current_user_sid() -> str | None:
         return None
     try:
         out = subprocess.run([str(SYSTEM32 / "whoami.exe"), "/user", "/fo", "csv", "/nh"],
-                             capture_output=True, text=True, timeout=10,
+                             capture_output=True, text=True, errors="replace", timeout=10,
                              creationflags=CREATE_NO_WINDOW).stdout.strip()
         # "domain\\user","S-1-5-21-..."
         sid = out.split(",")[-1].strip().strip('"')

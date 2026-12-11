@@ -24,17 +24,37 @@ log = logging.getLogger(__name__)
 class Siren:
     def __init__(self):
         self._busy = threading.Lock()
+        self._plock = threading.Lock()
+        self._pending: str | None = None
         self.muted_until = 0.0
 
     def mute(self, seconds: float = 300):
         self.muted_until = time.time() + seconds
 
+    _RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
     def play(self, severity: str):
-        if time.time() < self.muted_until or not self._busy.acquire(blocking=False):
+        if time.time() < self.muted_until:
+            return
+        if not self._busy.acquire(blocking=False):
+            # a pattern is playing: remember a MORE severe one so a critical alarm is never swallowed
+            # by a high one that happened to start a moment earlier in the same frame
+            with self._plock:
+                if self._RANK.get(severity, 0) > self._RANK.get(self._pending or "", -1):
+                    self._pending = severity
             return
         threading.Thread(target=self._run, args=(severity,), daemon=True, name="Siren").start()
 
     def _run(self, severity: str):
+        while True:
+            self._pattern(severity)
+            with self._plock:
+                severity, self._pending = self._pending, None
+            if not severity or time.time() < self.muted_until:
+                break
+        self._busy.release()
+
+    def _pattern(self, severity: str):
         try:
             import winsound
             if severity == "critical":
@@ -49,8 +69,6 @@ class Siren:
                 winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
         except Exception:
             pass
-        finally:
-            self._busy.release()
 
 
 def modbus_write_coil(host: str, coil: int, on: bool, port: int = 502, unit: int = 1, timeout: float = 2.0):
@@ -62,7 +80,17 @@ def modbus_write_coil(host: str, coil: int, on: bool, port: int = 502, unit: int
         s.settimeout(timeout)
         s.connect((host, port))
         s.sendall(mbap + pdu)
-        s.recv(64)
+        # reply = MBAP(7) + function + ...; 0x85 = exception (illegal coil / address), b"" = closed
+        r = b""
+        while len(r) < 9:
+            part = s.recv(12 - len(r))
+            if not part:
+                break
+            r += part
+        if len(r) >= 9 and r[7] == 0x85:
+            raise IOError(f"Modbus device refused the command (exception code {r[8]})")
+        if len(r) < 8 or r[7] != 5:
+            raise IOError("no valid Modbus reply from the relay module")
 
 
 _tid = 0
@@ -78,6 +106,7 @@ class Relay:
     def __init__(self, settings):
         self.s = settings
         self._off_at = 0.0
+        self._closed = False
         self._lock = threading.Lock()
         self.last_error: str | None = None
         self._timer = None
@@ -99,6 +128,8 @@ class Relay:
 
         def work():
             with self._lock:
+                if self._closed:
+                    return
                 try:
                     self._set(True)
                     self.last_error = None
@@ -110,31 +141,41 @@ class Relay:
             time.sleep(secs + 0.1)
             with self._lock:
                 if time.time() >= self._off_at:
-                    try:
-                        self._set(False)
-                    except Exception as e:
-                        self.last_error = str(e)
+                    self._off_with_retry()
         threading.Thread(target=work, daemon=True, name="Relay").start()
+
+    def _off_with_retry(self, tries: int = 3) -> bool:
+        """A failed OFF would leave the hooter latched on - retry before giving up."""
+        for i in range(tries):
+            try:
+                self._set(False)
+                return True
+            except Exception as e:
+                self.last_error = str(e)
+                log.warning("relay off failed (try %d): %s", i + 1, e)
+                time.sleep(1.0)
+        return False
 
     def release(self):
         """Switch the hooter / beacon off at exit - a latched relay would sound until power-cycled."""
-        if self.s["relay_type"] == "none" or not self._off_at:
-            return
-        try:
-            self._set(False)
-        except Exception as e:
-            log.warning("relay off at exit failed: %s", e)
+        with self._lock:                      # waits for a pulse that is switching on right now
+            self._closed = True
+            if self.s["relay_type"] == "none" or not self._off_at:
+                return
+            self._off_with_retry()
 
     def test(self) -> str:
         if self.s["relay_type"] == "none":
             return "No relay configured - choose USB-serial or Modbus first."
-        try:
-            self._set(True)
-            time.sleep(1.0)
-            self._set(False)
-            return "Relay switched on and off."
-        except Exception as e:
-            return f"Relay test failed: {e}"
+        with self._lock:                      # never collide with a live alarm pulse on the port
+            try:
+                self._set(True)
+                time.sleep(1.0)
+                self._set(False)
+                return "Relay switched on and off."
+            except Exception as e:
+                self._off_with_retry(1)
+                return f"Relay test failed: {e}"
 
 
 class AlarmOutputs:

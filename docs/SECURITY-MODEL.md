@@ -27,7 +27,7 @@ This page describes the controls as they are implemented in `app/security/*`, `a
 | `socket.getaddrinfo` | Allowed only for a literal allow-listed IP. All other name resolution is blocked |
 | `socket.bind`, `sendmsg`, `gethostbyname/addr`, `getnameinfo`, `getservbyname`, `urllib.Request`, `http.client.connect`, ftplib, smtplib, poplib, imaplib, nntplib, telnetlib | Always blocked |
 | `subprocess.Popen` | Allowed only for executables registered with `allow_executable`: the verified `bin/ffmpeg.exe`, and `System32\netsh.exe`, `icacls.exe` and `whoami.exe`. The check is by normalised path or `os.path.samestat`. On success it sets a one-shot `popen_ok` flag for the thread |
-| `_winapi.CreateProcess` | Allowed only right after an allowed `Popen` on the same thread (or after `allow_one_url_open()`, which the app does not use). Direct `_winapi` and `multiprocessing` launches are blocked |
+| `_winapi.CreateProcess` | Allowed only right after an allowed `Popen` on the same thread. Direct `_winapi` and `multiprocessing` launches are blocked |
 | `os.system`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `pty.spawn` | Blocked |
 | `ctypes.dlopen` | Blocked for names containing ws2_32, wsock32, winhttp, wininet, urlmon, mswsock, dnsapi, iphlpapi, wsnmp32, rasapi32, libcurl or libssl |
 | `os.startfile` | Allowed only for `.mp4`, `.mkv`, `.m4a` or `.wav` files inside `allow_startfile_dir` folders (`TMP_DIR`) |
@@ -36,7 +36,7 @@ A block raises `PermissionError`, increments `guard.stats` and calls the block c
 
 ## 3. LAN allow-list (`app/security/lan.py`)
 
-- `parse_rtsp(url)` accepts only `rtsp://` URLs whose host is a literal IPv4 address in 10/8, 172.16/12 or 192.168/16. It rejects control characters, non-ASCII characters and the characters `"'<>|\`. The default port is 554.
+- `parse_rtsp(url)` accepts only `rtsp://` URLs whose host is a literal IPv4 address in 10/8, 172.16/12 or 192.168/16. It rejects control characters, non-ASCII characters and the characters `"'<>|\`. A `#` anywhere, or an `@` inside the host part, is rejected too (these let a URL hide a different real host). The default port is 554.
 - `allowed_hosts(settings)` returns the camera IP (when `source_type == "rtsp"`) and the Modbus host (when `relay_type == "modbus"`).
 - `allowed_endpoints(settings)` returns, per IP:
   - camera: `{rtsp port}` for TCP; `None` (any port) for `rtsp_transport == "udp"`, because RTP ports are negotiated;
@@ -95,7 +95,8 @@ Key hierarchy (all derived with `crypto.hkdf(master, info)`, HKDF-SHA256, no sal
   - `gen` is lower than the counter (an old copy was restored);
   - the counter is missing or invalid while the state says `counter_ok` and `gen > 1` (the counter was deleted).
 - If the counter cannot be written, it is not enforced (`counter_ok` stays False).
-- `StateMissing` at start requires the recovery key and then `reset_state_with_master()`.
+- `StateMissing` at start offers two ways out: the recovery key, then `reset_state_with_master()`; or "Start a new empty vault" (typed `NEW VAULT`, old evidence stays unreadable, a warning is stored). Quitting is the third choice.
+- Exporting the recovery key needs the current PIN as well, and the file cannot be saved to a network path.
 
 ## 7. MRV1 AEAD file format (`app/security/crypto.py`)
 

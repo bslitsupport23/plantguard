@@ -195,6 +195,7 @@ class Engine(threading.Thread):
                 continue
             frame, ts, seq = self.src.latest()
             now = time.time()
+            self._clock_guard(now)
             if frame is None or seq == self._seq:
                 if not self.src.signal_ok():
                     self._signal_lost(now)
@@ -210,6 +211,21 @@ class Engine(threading.Thread):
             self._loop_times.append(time.perf_counter() - t0)
             period = 1.0 / max(1.0, float(self.s["detector_fps"]))
             self._stop_evt.wait(max(0.0, period - (time.perf_counter() - t0)))
+
+    def _clock_guard(self, now):
+        """Wall time is used (events, schedules), so a clock set BACKWARDS would make every
+        'now - last' negative: stages stop running, rule timers stall and lost tracks never age out.
+        On a backward jump all timing state is reset - detection restarts at once."""
+        prev = getattr(self, "_prev_now", None)
+        self._prev_now = now
+        if prev is None or now >= prev - 1.0:
+            return
+        log.warning("system clock went back %.0f s - resetting tracker and rule timers", prev - now)
+        self._last = dict.fromkeys(self._last, 0.0)
+        self.tracker = Tracker(high=0.5, low=0.25)
+        self.rules.p = type(self.rules.p)()
+        self.rules.fire_votes.clear()
+        self.rules.smoke_votes.clear()
 
     def _signal_lost(self, now):
         if now - self._last.get("lost", 0) < 1.0:
@@ -271,6 +287,15 @@ class Engine(threading.Thread):
         self._mark_movement(persons)
         health = self.analytics.health.status or {}
         degraded = bool(s["quality_gate"]) and any(health.get(k) for k in DEGRADED_KEYS)
+        # Fire gate is narrower: a big fire itself saturates the image (glare) and a night fire sits in a
+        # dark frame - so "dark" never hides fire, and glare only once it has lasted 10 s (sun / lamp)
+        if health.get("camera_glare"):
+            self._glare_since = getattr(self, "_glare_since", None) or now
+        else:
+            self._glare_since = None
+        fire_degraded = bool(s["quality_gate"]) and (
+            any(health.get(k) for k in ("camera_covered", "camera_blur"))
+            or (self._glare_since is not None and now - self._glare_since >= 10.0))
 
         # ---------------- PPE
         if s["detect_ppe"] and persons and self._due("ppe", "ppe_fps", now):
@@ -296,7 +321,7 @@ class Engine(threading.Thread):
             md = self.fire_model(frame, conf=float(s["fire_conf"])) if self.fire_model is not None else None
             self._fire_regions = self.fire.analyze(frame, self._exclusion(frame.shape, now), md,
                                                    smoke=bool(s["detect_smoke"]))
-            self._fire_regions = self._filter_fire(self._fire_regions, persons, vehicles, degraded)
+            self._fire_regions = self._filter_fire(self._fire_regions, persons, vehicles, fire_degraded)
             fire_fresh = True
             timings["fire"] = (time.perf_counter() - t1) * 1000
 

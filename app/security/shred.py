@@ -49,6 +49,10 @@ def shred_file(path: Path, full_overwrite: bool = True) -> bool:
     size = lst.st_size
     try:
         with open(path, "r+b", buffering=0) as f:
+            st = os.fstat(f.fileno())
+            if (st.st_ino, st.st_dev) != (lst.st_ino, lst.st_dev) or st.st_nlink > 1:
+                # the path was swapped for a link between the check and the open - do not overwrite
+                raise OSError("file changed while being shredded")
             head = min(size, 64 * 1024)
             f.write(secrets.token_bytes(head))
             if full_overwrite and size > head:

@@ -73,8 +73,8 @@ class AppState:
     def apply_network_policy(self):
         """Only the configured LAN camera / relay may be reached - nothing else."""
         hosts = lan.allowed_hosts(self.s)
+        guard.set_lan_ports(lan.allowed_endpoints(self.s))     # ports first, then hosts (no open window)
         guard.set_lan_hosts(hosts)
-        guard.set_lan_ports(lan.allowed_endpoints(self.s))
         if self.s["source_type"] == "rtsp" and hosts:
             try:
                 from .security import firewall
@@ -138,7 +138,10 @@ class AppState:
         """Operator says: false alarm. Status + retraining frame + the learned memory, so the
         same false alarm (same rule, same place, same look) is auto-suppressed next time."""
         self.events.set_status(eid, "false_alarm", comment)
-        self.save_retrain_frame("false_alarm", eid)
+        try:
+            self.save_retrain_frame("false_alarm", eid)
+        except Exception:                     # an unreadable raw frame must not block learning
+            log.exception("retraining frame for %s could not be saved", eid)
         return self.events.teach(eid, "false")
 
     def mark_real_alarm(self, eid: str, comment: str | None = None) -> bool:

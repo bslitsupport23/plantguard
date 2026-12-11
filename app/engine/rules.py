@@ -229,6 +229,7 @@ class RuleEngine:
         need_s = float(s["violation_confirm_seconds"])
         for t in ctx.persons:
             if not t.confirmed or t.height < 70:
+                t.attrs["ppe_status"] = {}       # stale status would keep counting as a violation
                 continue
             if not ppe_judgeable(t, ctx):
                 t.attrs["ppe_status"] = {}
@@ -439,7 +440,9 @@ class RuleEngine:
             for p in ctx.persons:
                 if not p.confirmed:
                     continue
-                if _inside_frac(p.box, v.box) > 0.6:      # driver / person inside the cabin
+                # driver / person in the cabin: inside the vehicle box AND feet clearly above its ground
+                # line. A pedestrian walking beside a truck (side view) has the feet on the ground line.
+                if _inside_frac(p.box, v.box) > 0.6 and p.box[3] < v.box[3] - 0.15 * max(v.height, 1.0):
                     continue
                 fx, fy = foot(p.box)
                 near = danger[0] <= fx <= danger[2] and danger[1] <= fy <= danger[3]

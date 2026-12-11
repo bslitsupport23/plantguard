@@ -149,19 +149,40 @@ def _open_vault(app):
             else:
                 sys.exit(0)
         except StateMissing:
-            QMessageBox.warning(
-                None, "Security state missing",
-                "The file that stores your PIN and lockout state is missing or was modified.\n\n"
-                "For safety, open your recovery key to confirm you own this vault and set a new PIN.")
-            got = ask_recovery_file(None)
-            if not got:
+            box = QMessageBox(QMessageBox.Icon.Warning, "Security state missing",
+                              "The file that stores your PIN and lockout state is missing or was modified.\n\n"
+                              "For safety, open your recovery key to confirm you own this vault and set a new "
+                              "PIN. Without a recovery key you can only start a new, empty vault (the old "
+                              "evidence stays encrypted and unreadable) - safety monitoring cannot run until "
+                              "one of the two is done.")
+            b_rec = box.addButton("Open recovery key…", QMessageBox.ButtonRole.AcceptRole)
+            b_new = box.addButton("Start a new empty vault…", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton("Quit", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_rec:
+                got = ask_recovery_file(None)
+                if not got:
+                    sys.exit(0)
+                try:
+                    if not vault.matches_recovery(*got):
+                        _fatal("That recovery key belongs to a different vault.")
+                except VaultError as e:
+                    _fatal(str(e))
+                vault.reset_state_with_master()
+            elif box.clickedButton() is b_new:
+                text, ok = QInputDialog.getText(
+                    None, "Start a new vault",
+                    "Existing evidence will stay encrypted and unreadable.\nType NEW VAULT to confirm:",
+                    QLineEdit.EchoMode.Normal)
+                if not ok or text.strip() != "NEW VAULT":
+                    sys.exit(0)
+                vault.start_new_vault()
+                created = True
+                vault.set("warnings", list(vault.get("warnings", []) or []) +
+                          ["A new vault was started because the security state of the old one was missing "
+                           "or modified."])
+            else:
                 sys.exit(0)
-            try:
-                if not vault.matches_recovery(*got):
-                    _fatal("That recovery key belongs to a different vault.")
-            except VaultError as e:
-                _fatal(str(e))
-            vault.reset_state_with_master()
 
     if not vault.has_pin:
         dlg = PinSetupDialog(None, title="Create your PIN", allow_cancel=False,

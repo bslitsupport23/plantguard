@@ -220,7 +220,8 @@ class VideoSource(threading.Thread):
                     self.eof = True
                     return
                 failures += 1
-                if failures > 25:
+                # each blocked read can take the 8 s socket timeout: also reconnect after 10 s without a frame
+                if failures > 25 or (self.last_frame_at and time.monotonic() - self.last_frame_at > 10.0):
                     self.error = "video signal lost"
                     log.warning("video source: signal lost - reconnecting")
                     return

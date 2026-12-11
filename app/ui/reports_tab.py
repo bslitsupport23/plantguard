@@ -182,9 +182,15 @@ class ReportsTab(QWidget):
 
     def _csv(self):
         p = self._target(".csv", "CSV (*.csv)")
-        if p:
+        if not p:
+            return
+        try:
             p.write_text(reports.to_csv(self._events), encoding="utf-8-sig")
-            self.app.audit.append("report_exported", kind="csv", events=len(self._events))
+        except OSError as e:
+            QMessageBox.warning(self, "Export", f"Could not save the report: {e}")
+            return
+        self.app.audit.append("report_exported", kind="csv", events=len(self._events))
+        QMessageBox.information(self, "Report", f"Saved {p.name}.")
 
     def _pdf(self):
         p = self._target(".pdf", "PDF (*.pdf)")

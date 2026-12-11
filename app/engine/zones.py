@@ -8,6 +8,7 @@ the vault key (it reveals the plant layout).
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from ..security import crypto
 
+log = logging.getLogger(__name__)
 KIND_FILE = "zones"
 
 PPE_ITEMS = {
@@ -159,6 +161,8 @@ class Zone:
             return True
         cur = lt.tm_hour * 60 + lt.tm_min
         start, end = ah * 60 + am, bh * 60 + bm
+        if start == end:                  # "00:00-00:00" / "06:00-06:00" = the whole day
+            return True
         return start <= cur < end if start <= end else (cur >= start or cur < end)
 
 
@@ -187,7 +191,7 @@ class ZoneSet:
             return
         try:
             doc = json.loads(crypto.read_encrypted_file(self.path, self._kek, KIND_FILE).decode("utf-8"))
-            self.zones = [self._zone(z) for z in doc.get("zones", []) if z.get("kind") in KINDS]
+            self.zones = self._zones(doc, strict=False)
             self.version += 1
         except Exception as e:
             self.load_error = str(e)
@@ -195,8 +199,33 @@ class ZoneSet:
 
     @staticmethod
     def _zone(d: dict) -> Zone:
-        known = {k: d[k] for k in Zone.__dataclass_fields__ if k in d}
-        return Zone(**known)
+        """Dict -> Zone with every field type-checked. One malformed zone (e.g. from an edited JSON
+        import) would otherwise raise inside the rule engine on every frame and stop ALL detection."""
+        if not isinstance(d, dict) or d.get("kind") not in KINDS:
+            raise ValueError("unknown zone kind")
+        pts = [[float(p[0]), float(p[1])] for p in (d.get("points") or [])]
+        if len(pts) < 2 or any(not (-0.5 <= v <= 1.5) for p in pts for v in p):
+            raise ValueError(f"zone {d.get('name', '?')!r}: bad points")
+        return Zone(id=str(d.get("id") or secrets.token_hex(4)), name=str(d.get("name", ""))[:80],
+                    kind=str(d["kind"]), points=pts, enabled=bool(d.get("enabled", True)),
+                    required_ppe=[str(x) for x in (d.get("required_ppe") or []) if str(x) in PPE_ITEMS],
+                    params={str(k): v for k, v in dict(d.get("params") or {}).items()
+                            if isinstance(v, (int, float, str, bool))},
+                    schedule=str(d.get("schedule") or ""),
+                    days=str(d.get("days") or "Mon,Tue,Wed,Thu,Fri,Sat,Sun"),
+                    severity=str(d.get("severity") or ""))
+
+    @classmethod
+    def _zones(cls, doc, strict: bool) -> list[Zone]:
+        out = []
+        for z in (doc.get("zones", []) if isinstance(doc, dict) else []):
+            try:
+                out.append(cls._zone(z))
+            except (ValueError, TypeError, IndexError, AttributeError) as e:
+                if strict:
+                    raise ValueError(f"invalid zone in file: {e}") from None
+                log.error("skipping invalid stored zone: %s", e)
+        return out
 
     def save(self):
         self.version += 1
@@ -210,7 +239,7 @@ class ZoneSet:
 
     def import_json(self, text: str):
         doc = json.loads(text)
-        self.zones = [self._zone(z) for z in doc.get("zones", []) if z.get("kind") in KINDS]
+        self.zones = self._zones(doc, strict=True)       # a bad import is refused as a whole
         self.save()
 
     def add(self, z: Zone):

@@ -161,8 +161,11 @@ class AlertsTab(QWidget):
         nf, nt = self.app.learning.counts()
         self._count.setText(f"{len(self._events)} events · {new} not reviewed · {sup} auto-suppressed · "
                             f"learned: {nf} false-alarm pattern(s), {nt} real-alarm pattern(s)")
-        if cur:
-            self.select(cur.id)
+        # the shown event and the button target must always be the same event: if the selected event
+        # left the list (deleted / filtered out), clear the selection instead of keeping a stale row index
+        if not (cur and self.select(cur.id)):
+            self.table.clearSelection()
+        self._selected()
 
     def current(self):
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
@@ -194,6 +197,8 @@ class AlertsTab(QWidget):
         for b in (self.b_play, self.b_ack, self.b_false, self.b_mute, self.b_comment, self.b_export, self.b_delete):
             b.setEnabled(e is not None)
         if e is None:
+            self.snap.setText("Select an event")
+            self.info.setText("")
             return
         self.b_play.setEnabled(self.app.events.clip_ready(e))
         data = None
@@ -240,7 +245,9 @@ class AlertsTab(QWidget):
             return
         names = [n for n, _s in MUTE_CHOICES]
         where = e.zone_name or "the whole view"
-        choice, ok = QInputDialog.getItem(self, "Mute rule", f"Silence \"{e.label}\" in {where} for:", names, 1, False)
+        # escaped rich text: a zone name from an imported file must not be able to inject <img src=\\host>
+        choice, ok = QInputDialog.getItem(self, "Mute rule", f"<p>Silence \"{html.escape(e.label)}\" in "
+                                          f"{html.escape(where)} for:</p>", names, 1, False)
         if not ok:
             return
         secs = dict(MUTE_CHOICES)[choice]
@@ -288,6 +295,22 @@ class AlertsTab(QWidget):
             return
         base = Path(folder) / f"PlantGuard-{time.strftime('%Y%m%d-%H%M%S', time.localtime(e.ts))}-{e.type}"
         n = 0
+        clip_unblurred = False
+        try:
+            n, clip_unblurred = self._export_files(e, base)
+        except Exception as ex:
+            # e.g. a damaged evidence file: say so instead of failing silently (partial clip is removed)
+            QMessageBox.warning(self, "Export", f"Export incomplete: {ex}")
+            n = -1
+        finally:
+            self.app.audit.append("evidence_exported", event=e.id, files=max(n, 0), complete=n >= 0,
+                                  blurred_snapshot=bool(self.app.s["blur_faces_in_exports"]),
+                                  clip_exported_unblurred=clip_unblurred)
+        if n >= 0:
+            QMessageBox.information(self, "Export", f"Exported {n} file(s) to {folder}.")
+
+    def _export_files(self, e, base: Path) -> tuple[int, bool]:
+        n = 0
         snap = self.app.evidence.get(e.id, "snap") if e.has_snap else None
         if snap:
             if self.app.s["blur_faces_in_exports"]:
@@ -318,16 +341,16 @@ class AlertsTab(QWidget):
             f"PlantGuard safety event\nTime: {e.stamp}\nCamera: {e.camera}\nEvent: {e.label}\n"
             f"Severity: {e.severity}\nZone: {e.zone_name}\nDetail: {e.detail}\nStatus: {e.status}\n"
             f"Comment: {e.comment}\nEvent id: {e.id}\n", encoding="utf-8")
-        self.app.audit.append("evidence_exported", event=e.id, files=n + 1,
-                              blurred_snapshot=bool(self.app.s["blur_faces_in_exports"]),
-                              clip_exported_unblurred=clip_unblurred)
-        QMessageBox.information(self, "Export", f"Exported {n + 1} file(s) to {folder}.")
+        return n + 1, clip_unblurred
 
     def _delete(self):
         e = self.current()
         if not e:
             return
-        if QMessageBox.question(self, "Delete", "Securely delete this event and its evidence?") \
+        # name the event in the question: the operator must see exactly what is about to be shredded
+        if QMessageBox.question(self, "Delete",
+                                f"<p>Securely delete this event and its evidence?</p><p><b>{html.escape(e.label)}"
+                                f"</b> · {html.escape(e.stamp)} · {html.escape(e.zone_name or 'whole view')}</p>") \
                 == QMessageBox.StandardButton.Yes:
             self.app.events.delete(e.id)
             self.refresh()

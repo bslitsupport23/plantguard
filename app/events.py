@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 
 from .engine.learning import CRITICAL, INSTANT, AdaptiveTuner, LearningStore
+from .engine.ppe import ABSENCE_CONF
 from .engine.rules import EVENT_TYPES, Finding, category, default_severity, label
 from .ffmpeg_util import LOCAL_ONLY
 from .security import crypto, shred
@@ -241,11 +242,21 @@ class EvidenceStore:
     def writer(self, eid: str, part: str) -> crypto.EncryptedWriter:
         return crypto.EncryptedWriter(self.path(eid, part), self._kek, f"{part}:{eid}")
 
-    def decrypt_to(self, eid: str, part: str, out: Path):
+    def decrypt_to(self, eid: str, part: str, out: Path, strict: bool = True):
+        """Decrypt to a plain file. strict (default): a finished clip must be complete - cutting the
+        end of an incident off would otherwise go unnoticed. strict=False only for crash recovery.
+        A partial plaintext output is removed on failure."""
         reader = crypto.EncryptedReader(self.path(eid, part), self._kek, f"{part}:{eid}")
-        with open(out, "wb") as f:
-            for chunk in reader.chunks(allow_truncated=True):
-                f.write(chunk)
+        try:
+            with open(out, "wb") as f:
+                for chunk in reader.chunks(allow_truncated=not strict):
+                    f.write(chunk)
+        except Exception:
+            try:
+                Path(out).unlink()
+            except OSError:
+                pass
+            raise
 
     def remove(self, eid: str, parts=("snap", "raw", "clip")):
         for part in parts:
@@ -254,7 +265,13 @@ class EvidenceStore:
                 shred.shred_file(p)
 
     def size_bytes(self) -> int:
-        return sum(p.stat().st_size for p in self.root.glob("*.pgv"))
+        total = 0
+        for p in self.root.glob("*.pgv"):
+            try:
+                total += p.stat().st_size
+            except OSError:              # shredded meanwhile
+                pass
+        return total
 
 
 SEV_COLOR = {"low": (80, 200, 255), "medium": (0, 200, 255), "high": (0, 120, 255), "critical": (0, 0, 255)}
@@ -315,7 +332,11 @@ class _ClipJob(threading.Thread):
         ff = self.mgr.ff
         if ff is None or not ff.ok:
             return False
-        fps = float(self.mgr.ring.fps)
+        # the ring keeps a frame every >= 1/clip_fps s, so the real rate is often lower than clip_fps
+        # (25 fps camera -> every 3rd frame = 8.3 fps). Use the measured rate: evidence must play in real time.
+        span = frames[-1][0] - frames[0][0]
+        fps = (len(frames) - 1) / span if span > 0.5 else float(self.mgr.ring.fps)
+        fps = min(max(fps, 1.0), float(self.mgr.ring.fps) * 1.5)
         args = LOCAL_ONLY + ["-f", "image2pipe", "-framerate", f"{fps:g}", "-c:v", "mjpeg", "-i", "pipe:0",
                              "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(int(self.mgr.s["video_crf"])),
                              "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
@@ -392,13 +413,21 @@ class EventManager:
                 tune = self.tuner.get(f.type, f.zone_id)
                 if not self._held_extra(f.key, tune.extra_hold, now):
                     continue
-                if tune.conf_add and 0.0 < f.conf < 1.0 and f.conf < min(0.95, self._base_conf(f.type) + tune.conf_add):
+                # the confidence gate never applies to critical rules: their fixed / inferred confidences
+                # (e.g. an inferred "no harness" = 0.5) would otherwise be silently dropped for 30 days
+                # nor to inferred PPE (always exactly ABSENCE_CONF): the gate would become a hidden mute;
+                # the extra hold above still makes them stricter after false alarms
+                if tune.conf_add and f.type not in CRITICAL and 0.0 < f.conf < 1.0 \
+                        and abs(f.conf - ABSENCE_CONF) > 1e-6 \
+                        and f.conf < min(0.95, self._base_conf(f.type) + tune.conf_add):
                     continue
             with self._lock:
                 # zone-level de-dup as well, so one person walking around does not
                 # generate one alert per tracker id switch
                 keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id or f.track_id is not None else [])
-                if any(now - self._last.get(k, -1e9) < cool for k in keys):
+                # suppressed keys are stored up to 9 cooldowns ahead on purpose; anything further in the
+                # future means the clock was set back - such an entry must not block alarms for hours
+                if any(-10.0 * cool < now - self._last.get(k, -1e9) < cool for k in keys):
                     continue
             status, note = "new", ""
             if learn and frame is not None:
@@ -430,7 +459,7 @@ class EventManager:
     def _held_extra(self, key: str, hold: float, now: float) -> bool:
         """Adaptive hold: the finding must keep repeating for `hold` more seconds."""
         first, last = self._seen.get(key, (now, now))
-        if now - last > 3.0:
+        if now - last > 3.0 or now < last:          # gap, or the clock was set back
             first = now
         self._seen[key] = (first, now)
         if len(self._seen) > 4000:
@@ -480,19 +509,26 @@ class EventManager:
                   zone_id=f.zone_id, zone_name=f.zone_name, track_id=f.track_id, confidence=round(f.conf, 3),
                   detail=detail, box=box, has_snap=has_snap, has_clip=False, clip_id=clip_id, status=status,
                   comment="", acted_at=None, camera=self.camera)
-        self.db.insert(e)
-        if self.audit:
-            self.audit.append("safety_event" if status == "new" else "safety_event_" + status, event=eid, type=f.type,
-                              severity=sev, zone=f.zone_id)
+        try:
+            self.db.insert(e)
+        except Exception:
+            log.exception("event db insert failed")      # the alarm below must still sound
         with self._lock:
             self.recent.insert(0, e)
             del self.recent[50:]
         log.info("EVENT %s %s %s %s %s", sev.upper(), status, f.type, f.zone_name, detail)
+        # siren / relay / UI first: a full disk or a locked audit.log must never silence an alarm
         for cb in list(self.listeners):
             try:
                 cb(e)
             except Exception:
                 log.exception("event listener failed")
+        if self.audit:
+            try:
+                self.audit.append("safety_event" if status == "new" else "safety_event_" + status, event=eid,
+                                  type=f.type, severity=sev, zone=f.zone_id)
+            except Exception:
+                log.exception("audit append failed for event %s", eid)
 
     def _clip_finished(self, eid: str, ok: bool):
         if ok:
@@ -509,7 +545,11 @@ class EventManager:
             fresh = self.db.get(e.id)
             return bool(fresh and fresh.has_clip)
         owner = self.db.get(e.clip_id)
-        return bool(owner and owner.has_clip)
+        if owner is not None:
+            return bool(owner.has_clip)
+        # the event that recorded the shared clip was deleted, the clip file was kept for this one
+        return self.evidence is not None and self.evidence.path(e.clip_id, "clip").exists() \
+            and not any(j.eid == e.clip_id and j.is_alive() for j in list(self._jobs))
 
     def active_tracks(self, window: float = 15.0) -> list[tuple[int, str]]:
         now = time.time()
@@ -606,7 +646,8 @@ class EventManager:
         if self.learning is not None:
             self.learning.mute(etype, zone_id, seconds)
             if self.audit:
-                self.audit.append("rule_muted", type=etype, zone=zone_id, minutes=int(seconds // 60))
+                eff = min(seconds, 3600) if etype in CRITICAL else seconds     # same cap as LearningStore.mute
+                self.audit.append("rule_muted", type=etype, zone=zone_id, minutes=int(eff // 60))
 
     # ------------------------------------------------------------ housekeeping
     def _save_loop(self):
@@ -637,7 +678,7 @@ class EventManager:
             if size > cap:
                 # oldest first, but critical evidence younger than 30 days only goes when nothing else is left
                 young = time.time() - 30 * 86400
-                old_first = list(reversed(self.db.query(limit=100000)))
+                old_first = sorted(self.db.older_than(time.time() + 86400), key=lambda x: x.ts)   # all, oldest first
                 keep = [e for e in old_first if e.severity == "critical" and e.ts > young]
                 ordered = [e for e in old_first if not (e.severity == "critical" and e.ts > young)] + keep
                 for e in ordered:
@@ -646,6 +687,8 @@ class EventManager:
                     files = {self.evidence.path(e.id, p) for p in ("snap", "raw", "clip")}
                     files.add(self.evidence.path(e.clip_id or e.id, "clip"))
                     sizes = {f: f.stat().st_size for f in files if f.exists()}
+                    if not sizes:
+                        continue          # deleting an event without files frees nothing - keep its record
                     self.delete(e.id, reason="storage_cap")
                     # count only what was really removed (a shared clip stays for the other events)
                     size -= sum(n for f, n in sizes.items() if not f.exists())

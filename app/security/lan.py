@@ -36,6 +36,12 @@ def parse_rtsp(url: str) -> tuple[str, int]:
     # control chars (a NUL would cut the C string FFmpeg receives), non-ASCII, quotes, backslash
     if any(ord(c) <= 0x20 or ord(c) >= 0x7f or c in "\"'<>|\\" for c in raw):
         raise ValueError("The address contains characters that are not allowed.")
+    # Python and FFmpeg split URLs differently around '#' and '@' ("rtsp://192.168.1.64#.evil.tld/" is a
+    # LAN IP to urlsplit but a DNS name to older FFmpeg). Credentials live in the vault, so neither is needed.
+    authority = raw.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
+    if "#" in raw or "@" in authority:
+        raise ValueError("Do not put '#' or user:password@ in the address - enter the user name and "
+                         "password in their own fields (they are stored encrypted).")
     parts = urlsplit(raw)
     if parts.scheme.lower() != "rtsp":
         raise ValueError("Only rtsp:// camera addresses are allowed.")

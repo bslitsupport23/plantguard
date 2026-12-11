@@ -30,7 +30,7 @@ def restrict_to_user(folder: Path) -> bool:
     cmd = [str(ICACLS), str(folder), "/inheritance:r",
            "/grant:r", f"*{sid}:(OI)(CI)F", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/q"]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=60,
                            creationflags=winapi.CREATE_NO_WINDOW)
     except Exception as e:
         log.warning("icacls failed: %s", e)
@@ -49,7 +49,7 @@ def is_restricted(folder: Path) -> bool:
         except OSError:
             return False
     try:
-        r = subprocess.run([str(ICACLS), str(folder)], capture_output=True, text=True, timeout=30,
+        r = subprocess.run([str(ICACLS), str(folder)], capture_output=True, text=True, errors="replace", timeout=30,
                            creationflags=winapi.CREATE_NO_WINDOW)
     except Exception:
         return False

@@ -90,6 +90,7 @@ def end_stale(pid: int) -> bool:
 
 
 def end_all(pids: list[int]) -> bool:
-    ok = all(winapi.terminate(p) for p in pids)
+    results = [winapi.terminate(p) for p in pids]      # try every PID, do not stop at the first failure
+    ok = all(results)
     time.sleep(1.5)
     return ok

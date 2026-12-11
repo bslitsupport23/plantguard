@@ -354,6 +354,7 @@ class LanPolicyTest(unittest.TestCase):
                 except Exception as e:
                     res[name] = "neterror"          # allowed by the guard, failed on the network
             attempt("socket_offline", lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            guard.set_lan_ports({"192.168.77.77": {554}})          # ports first: a host without ports = closed
             guard.set_lan_hosts({"192.168.77.77", "8.8.8.8"})      # public address must be dropped
             def conn(ip):
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

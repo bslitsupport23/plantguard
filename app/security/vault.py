@@ -80,7 +80,8 @@ class RollbackCounter:
             import winreg
             try:
                 with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\PlantGuard") as k:
-                    return bytes(winreg.QueryValueEx(k, self.name)[0])
+                    val = winreg.QueryValueEx(k, self.name)[0]
+                    return bytes(val) if isinstance(val, (bytes, bytearray)) else None   # wrong type = no counter
             except OSError:
                 return None
         return self.file.read_bytes() if self.file.exists() else None
@@ -283,7 +284,15 @@ class Vault:
             try:
                 self.counter.set(self._state["gen"])
             except Exception:
-                return                          # never enforce a counter that cannot be written
+                # never enforce a counter that cannot be written - but do not switch rollback
+                # protection off silently either: show it once in the Security tab
+                msg = "Rollback protection could not update its registry counter (HKCU\\Software\\PlantGuard)."
+                warns = list(self._state.get("warnings") or [])
+                if msg not in warns:
+                    self._state["warnings"] = warns + [msg]
+                    data = json.dumps(self._state, sort_keys=True).encode("utf-8")
+                    crypto.write_encrypted_file(self.state_file, self.state_key, data, "state")
+                return
             if not self._state.get("counter_ok"):
                 self._state["counter_ok"] = True
                 data = json.dumps(self._state, sort_keys=True).encode("utf-8")
@@ -325,7 +334,8 @@ class Vault:
             self._save_state()
 
     def lockout_remaining(self) -> float:
-        return max(0.0, float(self.get("lock_until", 0.0)) - time.time())
+        # clamped: a clock set back must not extend a lockout beyond the maximum
+        return max(0.0, min(float(MAX_LOCKOUT), float(self.get("lock_until", 0.0)) - time.time()))
 
     def verify_pin(self, pin: str) -> tuple[bool, str]:
         with self._lock:
@@ -382,7 +392,7 @@ class Vault:
                                        base64.b64decode(doc["ciphertext"]), b"MR-recovery-v1")
         except InvalidTag:
             raise VaultError("Wrong passphrase for this recovery file.") from None
-        except (OSError, ValueError, KeyError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             raise VaultError(f"Not a valid recovery file: {e}") from None
         if len(master) != 32:
             raise VaultError("Recovery file is damaged.")

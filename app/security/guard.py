@@ -125,7 +125,9 @@ def _lan_ok(event: str, args) -> bool:
             addr = args[1]
             if not (isinstance(addr, tuple) and str(addr[0]) in _lan_hosts):
                 return False
-            allowed = _lan_ports.get(str(addr[0]))
+            if str(addr[0]) not in _lan_ports:
+                return False                  # host without a port entry: nothing allowed (fail closed)
+            allowed = _lan_ports[str(addr[0])]  # None = any port (RTSP over UDP)
             return allowed is None or (len(addr) > 1 and int(addr[1]) in allowed)
         if event == "socket.getaddrinfo":
             return str(args[0]) in _lan_hosts
@@ -137,25 +139,6 @@ def _lan_ok(event: str, args) -> bool:
 def allow_startfile_dir(folder):
     """os.startfile is only permitted for media files inside these folders."""
     _startfile_dirs.add(_norm(folder))
-
-
-def allow_one_url_open():
-    """Allow exactly ONE CreateProcess on the current thread (used to launch the
-    default browser with a release URL via ShellExecuteW).
-
-    This widens the guard by one hand-off action that the user explicitly
-    initiates. The spawned child (the browser) is a separate process; the
-    recorder's own process stays fully offline — it never opens a socket.
-
-    The caller MUST pair this with clear_url_open_flag() in a try/finally so
-    the carve-out never leaks past the single intended CreateProcess call."""
-    _local.url_open_ok = True
-
-
-def clear_url_open_flag():
-    """Explicitly clear the url_open carve-out on the current thread.
-    Safe to call even when the flag is not set."""
-    _local.url_open_ok = False
 
 
 def set_block_callback(cb):
@@ -216,12 +199,10 @@ def _hook(event: str, args):
         # The arguments of this event are not reliable on all Python builds
         # (observed: junk '\x02' strings), so they are not used. A process may
         # only be created right after an allow-listed subprocess.Popen on the
-        # same thread, or right after an allow_one_url_open() carve-out (used
-        # by the Updates dialog to hand off a URL to the default browser).
-        # Direct _winapi / multiprocessing launches have no pass.
-        if getattr(_local, "popen_ok", False) or getattr(_local, "url_open_ok", False):
+        # same thread. Direct _winapi / multiprocessing launches have no pass,
+        # and there is no "open a URL in the browser" carve-out at all (offline app).
+        if getattr(_local, "popen_ok", False):
             _local.popen_ok = False
-            _local.url_open_ok = False
         else:
             blocked = ("process", "direct CreateProcess (not via an allowed subprocess call)")
     elif event == "ctypes.dlopen":

@@ -53,7 +53,7 @@ PPE findings are keyed per track, but the cooldown also uses the key `"<type>:<z
 ## Fire (category Fire, gated by `detect_fire` / `detect_smoke`)
 
 Analysis runs at `fire_fps` through `FireAnalyzer.analyze`. Regions inside `hot_process` zones that are active now (schedule and days apply) and have `exclude_fire` (default True) are dropped. `Engine._filter_fire` then removes:
-- basic (colour) fire and hot-spot regions on a degraded image;
+- basic (colour) fire and hot-spot regions on a degraded image (camera covered or blurred, or glare lasting 10 s or more);
 - with `fire_ignore_on_people` on, basic regions that are more than 60 % inside a person or vehicle box and smaller than 40 % of it.
 
 | Type | Label | Sev. | Trigger | Model / fallback | Limitations |

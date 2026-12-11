@@ -62,6 +62,7 @@ class PlayerDialog(QDialog):
         self._sig = _Signals()
         self._sig.done.connect(self._ready)
         self.player = None
+        self._external_started = False     # the default player is launched at most once
         self._closed = False
         self._decrypting = True
         self._lock = threading.Lock()
@@ -129,6 +130,7 @@ class PlayerDialog(QDialog):
             import os
             self.status.setText("Opened in your default player. The temporary decrypted copy is "
                                 "deleted when you close this window.")
+            self._external_started = True
             os.startfile(str(self.tmp))
             return
         self.status.hide()
@@ -151,6 +153,9 @@ class PlayerDialog(QDialog):
         # built-in multimedia backend unavailable -> hand the private temp copy to the
         # default player; it is still shredded when this window closes
         import os
+        if self._external_started:         # several errors in a row must not open several players
+            return
+        self._external_started = True
         log.warning("in-app playback failed (%s) - using default player", text)
         self.status.setText("Opened in your default player. The temporary decrypted copy is "
                             "deleted when you close this window.")

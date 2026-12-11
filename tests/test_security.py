@@ -217,10 +217,12 @@ class ShredTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    def test_url_open_carveout_is_single_shot(self):
-        """guard.allow_one_url_open() permits exactly ONE CreateProcess on the
-        current thread. A second call without the carve-out is blocked, and
-        clear_url_open_flag() revokes an unused carve-out."""
+    def test_no_url_or_direct_process_carveout(self):
+        """There is no 'open a URL in the browser' pass any more, and a direct
+        CreateProcess (not via an allow-listed subprocess call) is always blocked."""
+        from app.security import guard, winapi
+        self.assertFalse(hasattr(guard, "allow_one_url_open"))
+        self.assertFalse(hasattr(winapi, "open_url_in_browser"))
         code = textwrap.dedent(r"""
             import sys
             sys.path.insert(0, sys.argv[1])
@@ -229,61 +231,22 @@ class GuardTests(unittest.TestCase):
             if sys.platform != "win32":
                 print({"skip": True}); sys.exit(0)
             import _winapi
-            def try_create():
-                try:
-                    _winapi.CreateProcess(
-                        None, r"C:\Windows\System32\cmd.exe /c exit",
-                        None, None, False, 0, None, None, None)
-                    return "ALLOWED"
-                except PermissionError:
-                    return "blocked"
-                except Exception as e:
-                    return "error:" + type(e).__name__
-            out = {}
-            out["without_carveout"] = try_create()
-            guard.allow_one_url_open()
-            out["with_carveout_first"] = try_create()
-            out["with_carveout_second"] = try_create()
-            guard.allow_one_url_open()
-            guard.clear_url_open_flag()
-            out["after_explicit_clear"] = try_create()
-            print(out)
+            try:
+                _winapi.CreateProcess(None, r"C:\Windows\System32\cmd.exe /c exit",
+                                      None, None, False, 0, None, None, None)
+                r = "ALLOWED"
+            except PermissionError:
+                r = "blocked"
+            except Exception as e:
+                r = "error:" + type(e).__name__
+            print({"direct": r})
         """)
         root = str(Path(__file__).resolve().parent.parent)
-        proc = subprocess.run([sys.executable, "-c", code, root],
-                              capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, timeout=60)
         res = eval(proc.stdout.strip().splitlines()[-1])
         if res.get("skip"):
             self.skipTest("Windows only")
-        # Without a carve-out, CreateProcess must be blocked. With a carve-out,
-        # the FIRST CreateProcess is allowed (succeeds or fails on its own merits —
-        # we only care it is NOT blocked). The next one and one after an explicit
-        # clear must be blocked again.
-        self.assertEqual(res["without_carveout"], "blocked")
-        self.assertNotEqual(res["with_carveout_first"], "blocked",
-                            f"first carved-out create was blocked: {res['with_carveout_first']}")
-        self.assertEqual(res["with_carveout_second"], "blocked")
-        self.assertEqual(res["after_explicit_clear"], "blocked")
-
-    def test_open_url_in_browser_validates_input(self):
-        """Non-GitHub URLs, control-chars and oversized strings are rejected
-        before anything touches ShellExecute. The function returns False."""
-        from app.security import winapi
-        if not winapi.IS_WINDOWS:
-            self.skipTest("Windows only")
-        # Non-string / wrong type
-        self.assertFalse(winapi.open_url_in_browser(None))
-        self.assertFalse(winapi.open_url_in_browser(123))
-        # Non-https / non-github
-        self.assertFalse(winapi.open_url_in_browser("http://github.com/x"))
-        self.assertFalse(winapi.open_url_in_browser("https://evil.example.com/"))
-        self.assertFalse(winapi.open_url_in_browser("javascript:alert(1)"))
-        self.assertFalse(winapi.open_url_in_browser("file:///C:/Windows/cmd.exe"))
-        # Control chars
-        self.assertFalse(winapi.open_url_in_browser("https://github.com/x\r\nfoo"))
-        self.assertFalse(winapi.open_url_in_browser("https://github.com/x\x00foo"))
-        # Oversized
-        self.assertFalse(winapi.open_url_in_browser("https://github.com/" + "a" * 2000))
+        self.assertEqual(res["direct"], "blocked")
 
     def test_network_and_processes_blocked(self):
         code = textwrap.dedent(r"""
