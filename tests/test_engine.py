@@ -512,7 +512,7 @@ class PpeCoverageTest(unittest.TestCase):
 class HardeningTest(unittest.TestCase):
     def test_manifest_paths_stay_inside_the_model_folder(self):
         from app.engine.runtime import _inside
-        d = TMP_ROOT / "models-x"
+        d = Path(TMP_ROOT) / "models-x"
         d.mkdir(parents=True, exist_ok=True)
         self.assertIsNotNone(_inside(d, "detector.onnx"))
         for bad in ("../x.onnx", "..\\x.onnx", "C:/Windows/x.onnx", "/etc/x", "//host/share/x.onnx",
@@ -522,7 +522,7 @@ class HardeningTest(unittest.TestCase):
     def test_shred_never_overwrites_through_a_hard_link(self):
         import os
         from app.security import shred
-        d = TMP_ROOT / "shred-x"
+        d = Path(TMP_ROOT) / "shred-x"
         d.mkdir(parents=True, exist_ok=True)
         victim, link = d / "victim.txt", d / "evidence.pgv"
         for p in (victim, link):
