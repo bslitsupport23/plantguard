@@ -74,6 +74,7 @@ You can test without a camera: in Settings → Source, choose *Replay a video fi
 
 | Read | What it covers |
 |---|---|
+| [docs/GOVT-DEPLOYMENT-CHECKLIST.md](docs/GOVT-DEPLOYMENT-CHECKLIST.md) | What to ensure before use in an Indian government / PSU office (DPDP, CERT-In, cameras, OSH Code, evidence, Rajbhasha) and the sign-off sheet |
 | [docs/TECH-STACK.md](docs/TECH-STACK.md) | Libraries, models, security techniques, build; how the code was reviewed and what that review could not prove |
 | [docs/REVIEW-GUIDE.md](docs/REVIEW-GUIDE.md) | Where every function is and what it does; review order, checklists, test plan |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, frame pipeline, event path, startup/shutdown, data on disk |
