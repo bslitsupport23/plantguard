@@ -136,17 +136,45 @@ def recordings_dir_problem(path: str) -> str | None:
 
 
 def network_path_problem(path: str) -> str | None:
-    """Exports may go to local or USB drives, never to a network location."""
+    """Exports and imports may use local or USB drives, never a network location (SMB / WebDAV)."""
     raw = str(path).strip()
     if raw.startswith(("\\\\", "//")) or "://" in raw:
-        return "Exporting to a network location is not allowed."
+        return "Network locations are not allowed - use a local or USB drive."
     try:
         real = os.path.realpath(os.path.abspath(raw))
     except OSError:
         real = raw
     if real.startswith(("\\\\", "//")) or winapi.drive_type(real) == winapi.DRIVE_REMOTE:
-        return "Exporting to a network drive is not allowed."
+        return "Network drives are not allowed - use a local or USB drive."
     return None
+
+
+_INVALID = object()
+
+
+def _coerce(key: str, v):
+    """A value must have the type of its default. The engine does float(s[...]) / int(s[...]) on every
+    frame, so a wrong type (a string from an edited file, NaN, a list) would stop detection."""
+    import math
+    dv = DEFAULTS.get(key)
+    if dv is None:
+        return v
+    if isinstance(dv, bool):
+        if isinstance(v, bool):
+            return v
+        return bool(v) if isinstance(v, int) and v in (0, 1) else _INVALID
+    if isinstance(dv, (int, float)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return _INVALID
+        try:
+            if not math.isfinite(v) or abs(v) > 1e12:     # NaN / inf / absurd
+                return _INVALID
+        except OverflowError:
+            return _INVALID
+        return v
+    if isinstance(dv, str):
+        return v if isinstance(v, str) else _INVALID
+    return v if isinstance(v, type(dv)) else _INVALID
 
 
 def _canon(d: dict) -> bytes:
@@ -183,6 +211,10 @@ class Settings:
                     return
             for k, v in stored.items():
                 if k in DEFAULTS:
+                    v = _coerce(k, v)
+                    if v is _INVALID:          # keep the default for that one key
+                        self.tampered = True
+                        continue
                     self._data[k] = v
             problem = recordings_dir_problem(str(self._data["recordings_dir"]))
             if problem:
@@ -233,6 +265,12 @@ class Settings:
                 if not lan.is_private_ipv4(str(values["relay_modbus_host"])):
                     raise ValueError("The relay must be a private LAN IP address.")
             for k, v in values.items():
+                if k in DEFAULTS and _coerce(k, v) is _INVALID:
+                    # keep the current value for that key only - never block saving everything else
+                    import logging
+                    logging.getLogger(__name__).warning("setting %s: invalid value type %s ignored",
+                                                        k, type(v).__name__)
+                    continue
                 if k in DEFAULTS and self._data.get(k) != v:
                     self._data[k] = v
                     changed.append(k)

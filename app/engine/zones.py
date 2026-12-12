@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
@@ -111,6 +112,47 @@ KINDS: dict[str, dict] = {
 
 SEVERITY = ("low", "medium", "high", "critical")
 
+# allowed (min, max) per parameter; anything not listed is a count / duration >= 0
+PARAM_RANGES = {
+    "motion_threshold": (0.0, 1.0), "change_fraction": (0.0, 1.0), "opacity_threshold": (0.0, 1.0),
+    "meters_per_pixel": (0.0, 10.0), "direction_deg": (-1.0, 360.0), "direction": (-1, 1),
+    "temp_min_c": (-50.0, 2000.0), "temp_max_c": (-50.0, 2000.0), "alarm_c": (-50.0, 2000.0),
+    "speed_limit_kmh": (0.0, 200.0),
+}
+_DEFAULT_RANGE = (0, 100000)
+
+
+def param_range(key: str):
+    return PARAM_RANGES.get(key, _DEFAULT_RANGE)
+
+
+def clean_params(kind: str, params: dict) -> dict:
+    """Coerce every known parameter to the type of its default and clamp it to its range. Unknown
+    keys and values that cannot be converted (text, NaN, inf) are dropped, so the default applies.
+    One bad value would otherwise raise in the rule engine on every frame and stop ALL detection."""
+    defaults = KINDS.get(kind, {}).get("params", {})
+    out = {}
+    for key, v in dict(params or {}).items():
+        key = str(key)
+        if key not in defaults:
+            continue
+        dv = defaults[key]
+        if isinstance(dv, bool):
+            if isinstance(v, bool):
+                out[key] = v
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        try:
+            if not math.isfinite(v):          # NaN / inf
+                continue
+        except OverflowError:                 # an integer too big for a float (10**400 in the file)
+            continue
+        lo, hi = param_range(key)
+        v = min(max(v, lo), hi)
+        out[key] = int(round(v)) if isinstance(dv, int) else float(v)
+    return out
+
 
 @dataclass
 class Zone:
@@ -205,26 +247,29 @@ class ZoneSet:
             raise ValueError("unknown zone kind")
         pts = [[float(p[0]), float(p[1])] for p in (d.get("points") or [])]
         if len(pts) < 2 or any(not (-0.5 <= v <= 1.5) for p in pts for v in p):
-            raise ValueError(f"zone {d.get('name', '?')!r}: bad points")
+            # no text from the file in the message: it is shown in a dialog (rich-text injection)
+            raise ValueError("a zone has missing or out-of-range points")
         return Zone(id=str(d.get("id") or secrets.token_hex(4)), name=str(d.get("name", ""))[:80],
                     kind=str(d["kind"]), points=pts, enabled=bool(d.get("enabled", True)),
                     required_ppe=[str(x) for x in (d.get("required_ppe") or []) if str(x) in PPE_ITEMS],
-                    params={str(k): v for k, v in dict(d.get("params") or {}).items()
-                            if isinstance(v, (int, float, str, bool))},
+                    params=clean_params(str(d["kind"]), d.get("params") if isinstance(d.get("params"), dict)
+                                        else {}),
                     schedule=str(d.get("schedule") or ""),
                     days=str(d.get("days") or "Mon,Tue,Wed,Thu,Fri,Sat,Sun"),
-                    severity=str(d.get("severity") or ""))
+                    severity=str(d.get("severity") or "") if str(d.get("severity") or "") in SEVERITY else "")
 
     @classmethod
     def _zones(cls, doc, strict: bool) -> list[Zone]:
         out = []
-        for z in (doc.get("zones", []) if isinstance(doc, dict) else []):
+        for i, z in enumerate(doc.get("zones", []) if isinstance(doc, dict) else []):
             try:
                 out.append(cls._zone(z))
-            except (ValueError, TypeError, IndexError, AttributeError) as e:
+            except (ValueError, TypeError, IndexError, AttributeError, OverflowError) as e:
+                # the message names the zone by position only: exception texts (e.g. float('...')) can
+                # carry text from the file, and the message is shown in a dialog
                 if strict:
-                    raise ValueError(f"invalid zone in file: {e}") from None
-                log.error("skipping invalid stored zone: %s", e)
+                    raise ValueError(f"zone #{i + 1} in the file is invalid ({type(e).__name__})") from None
+                log.error("skipping invalid stored zone #%d: %s", i + 1, type(e).__name__)
         return out
 
     def save(self):

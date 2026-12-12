@@ -1,4 +1,4 @@
-# PlantGuard 1.0: offline AI safety surveillance for steel plants
+# PlantGuard 2.3: offline AI safety surveillance for steel plants
 
 PlantGuard is a single Windows `.exe`. It watches a camera (a USB webcam, or an IP CCTV camera on the plant LAN over RTSP) and detects safety violations, fire and hazards in real time. **All analysis runs on the PC.** The only network connection the app may open is to the configured camera's private LAN IP address. There is no cloud, no internet, no DNS and no telemetry. Evidence is encrypted with AES-256.
 
@@ -69,3 +69,17 @@ python main.py
 ```
 
 You can test without a camera: in Settings → Source, choose *Replay a video file*.
+
+## Documentation (for code reviewers)
+
+| Read | What it covers |
+|---|---|
+| [docs/TECH-STACK.md](docs/TECH-STACK.md) | Libraries, models, security techniques, build; how the code was reviewed and what that review could not prove |
+| [docs/REVIEW-GUIDE.md](docs/REVIEW-GUIDE.md) | Where every function is and what it does; review order, checklists, test plan |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Threads, frame pipeline, event path, startup/shutdown, data on disk |
+| [docs/MODULES.md](docs/MODULES.md) | API of each module |
+| [docs/DETECTIONS.md](docs/DETECTIONS.md) | Every alarm type: when it fires and its known false triggers |
+| [docs/SETTINGS.md](docs/SETTINGS.md) | Every setting and its default |
+| [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | Offline guard, vault, PIN, audit log, firewall |
+| [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md) | Review rounds: what was found, fixed and left as residual risk |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Run from source, tests, build, training custom models |

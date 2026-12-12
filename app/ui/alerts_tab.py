@@ -287,7 +287,7 @@ class AlertsTab(QWidget):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         folder = QFileDialog.getExistingDirectory(self, "Export to folder")
-        if not folder:
+        if not folder or self.win.locked:     # the app may have locked while the folder dialog was open
             return
         problem = network_path_problem(folder)
         if problem:

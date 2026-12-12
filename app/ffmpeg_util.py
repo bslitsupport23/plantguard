@@ -6,7 +6,8 @@
 * It is copied to %LOCALAPPDATA%\\PlantGuard\\bin (a stable path, so
   the firewall rule can target it) and its SHA-256 is checked against the
   bundled original on every start.
-* Every invocation restricts ffmpeg to local protocols (file, pipe), so even
+* Every input is restricted to local protocols (file, pipe) - popen()/run() refuse an
+  "-i" without that whitelist (lavfi test sources excepted) - so even
   a malformed argument can never make it open a network URL.
 """
 from __future__ import annotations
@@ -105,12 +106,30 @@ class TrustedFFmpeg:
         if getattr(self, "_lock_handle", None) is None and not self.verify_unchanged():
             raise RuntimeError("ffmpeg binary changed on disk - refusing to run it")
 
+    @staticmethod
+    def _check_inputs(args: list[str]):
+        """Enforce the module promise: every input (-i) is preceded by -protocol_whitelist file,pipe
+        (or is the built-in lavfi test source). A future call that forgets it is refused, not run."""
+        start = 0
+        for i, a in enumerate(args):
+            if a != "-i":
+                continue
+            seg = args[start:i]
+            lavfi = any(seg[k] == "-f" and k + 1 < len(seg) and seg[k + 1] == "lavfi" for k in range(len(seg)))
+            wl = any(seg[k] == "-protocol_whitelist" and k + 1 < len(seg) and seg[k + 1] == LOCAL_ONLY[1]
+                     for k in range(len(seg)))
+            if not (lavfi or wl):
+                raise RuntimeError("ffmpeg input without the local-only protocol whitelist - refused")
+            start = i + 2
+
     def popen(self, args: list[str], **kw) -> subprocess.Popen:
         self._check()
+        self._check_inputs(args)
         return subprocess.Popen(self.base() + args, creationflags=CREATE_NO_WINDOW, **kw)
 
     def run(self, args: list[str], timeout: float | None = None, **kw) -> subprocess.CompletedProcess:
         self._check()
+        self._check_inputs(args)
         return subprocess.run(self.base() + args, capture_output=True, timeout=timeout,
                               creationflags=CREATE_NO_WINDOW, **kw)
 

@@ -85,7 +85,7 @@ Gate lines (`gate`) only count in and out (`RuleEngine.counters`); they raise no
 
 | Type | Label | Sev. | Trigger | Model / fallback | Limitations |
 |---|---|---|---|---|---|
-| `man_down` | Man down / fall | critical | `_is_lying` (pose: shoulder-to-hip angle > 60° from vertical; otherwise box width > 1.25 × height) **and** still (`stationary_for(now, 0.25)` ≥ min(2 s, 0.7 × `man_down_seconds`)), held `man_down_seconds` (10). The detail says "fall detected" if the height dropped below 60 % of its 1–3 s earlier maximum | Works without the pose model (box shape) | Crouching or kneeling workers and people lying under machines. A box cut by the image edge looks wide. Needs `detect_pose` on even without a model |
+| `man_down` | Man down / fall | critical | `_is_lying` (pose: shoulder-to-hip angle > 60° from vertical; otherwise box width > 1.25 × height - with the YOLOX detector only: HOG boxes have a fixed upright shape, so **without the detector model man-down cannot fire**) **and** still (`stationary_for(now, 0.25)` ≥ min(2 s, 0.7 × `man_down_seconds`)), held `man_down_seconds` (10). The detail says "fall detected" if the height dropped below 60 % of its 1–3 s earlier maximum | Works without the pose model (box shape), but not without the detector model | Crouching or kneeling workers and people lying under machines. A box cut by the image edge looks wide. Needs `detect_pose` on even without a model |
 | `sos` | SOS - both hands raised | high | Both wrists above the nose (keypoint score ≥ 0.3), held 3 s | Pose model required | Stretching, reaching up and waving |
 | `phone_use` | Mobile phone use in restricted area | medium | Person in a `no_smoking` zone with `phone` (True): a COCO `cell phone` (score ≥ 0.35) whose centre lies within the person box (±10 % width, top 60 %), **or** a wrist within 0.1 × height of an ear. Held 4 s | Detector model; pose for the wrist rule | Radios, hands at the ear or helmet strap |
 | `smoking` | Smoking in no-smoking area | high | `no_smoking` zone with `smoking` (True): wrist within 0.07 × height of the nose, counted at most once per 2 s; ≥ 3 counts in 45 s raise the event (`INSTANT`, no persistence) | Pose model required | Drinking, eating, wiping the face |
@@ -125,11 +125,12 @@ Values come from `CameraHealth.update` at `analytics_fps`, on a grey image 320 p
 | `camera_dark` | Camera image too dark | medium | Mean < 22 | Night without IR |
 | `camera_glare` | Camera blinded by glare | low | More than 35 % of pixels > 250 | Furnace opening in view |
 | `signal_lost` | Video signal lost | high | `VideoSource.signal_ok()` false (no frame for 3 s or disconnected), held 5 s. Evaluated by `Engine._signal_lost` | **Only raised if `detect_camera_health` is on.** Not raised while detection is paused. It is in `CRITICAL` (and `NOT_LEARNABLE`), and adaptive tuning skips it |
+| `engine_fault` | AI analysis stopped (software fault) | high | 20 frame-loop errors in a row (about 10 s), raised once per error streak by `Engine._engine_fault`. The status bar shows "AI FAULT" with the error as tooltip until a frame is analysed again | Always on. In `CRITICAL`, `INSTANT` and `NOT_LEARNABLE`: never suppressed or tuned. Restart the app; send the support report if it repeats |
 
 ## Learning classes
 
 | Set (`app/engine/learning.py`) | Members | Effect |
 |---|---|---|
-| `CRITICAL` | fire, smoke, hot_spot, man_down, under_load, vehicle_proximity, conveyor_person, no_fire_suit, no_harness, sos, signal_lost | A learned match only downgrades to `review` (listed, no siren), and only false samples from the last 7 days count. A mute lasts at most 1 h and also only downgrades to `review`. A new critical event re-arms a silenced siren. The tuner caps are 3 s and +0.10. Retention under the storage cap deletes critical events younger than 30 days last |
-| `INSTANT` | tripwire, smoking | No adaptive extra hold or confidence |
-| `NOT_LEARNABLE` | signal_lost | Never taught and never judged |
+| `CRITICAL` | fire, smoke, hot_spot, man_down, under_load, vehicle_proximity, conveyor_person, no_fire_suit, no_harness, sos, signal_lost, engine_fault | A learned match only downgrades to `review` (listed, no siren), and only false samples from the last 7 days count. A mute lasts at most 1 h and also only downgrades to `review`. A new critical event re-arms a silenced siren. The tuner caps are 3 s and +0.10. Retention under the storage cap deletes critical events younger than 30 days last |
+| `INSTANT` | tripwire, smoking, engine_fault | No adaptive extra hold or confidence |
+| `NOT_LEARNABLE` | signal_lost, engine_fault | Never taught and never judged |

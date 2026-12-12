@@ -211,6 +211,7 @@ class VideoSource(threading.Thread):
         file_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
         failures = 0
         t_last, n = time.monotonic(), 0
+        session_start = time.monotonic()      # last_frame_at may still be from the previous connection
         enhance = bool(self.s["low_light_enhance"])
         while not self._stop_evt.is_set() and not self._restart.is_set():
             t0 = time.monotonic()
@@ -221,7 +222,7 @@ class VideoSource(threading.Thread):
                     return
                 failures += 1
                 # each blocked read can take the 8 s socket timeout: also reconnect after 10 s without a frame
-                if failures > 25 or (self.last_frame_at and time.monotonic() - self.last_frame_at > 10.0):
+                if failures > 25 or time.monotonic() - max(self.last_frame_at, session_start) > 10.0:
                     self.error = "video signal lost"
                     log.warning("video source: signal lost - reconnecting")
                     return

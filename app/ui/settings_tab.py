@@ -317,7 +317,7 @@ class SettingsTab(QWidget):
         for i in sources.list_cameras(6, str(self.app.s["camera_backend"])):
             self.cb_usb.addItem(f"Camera {i}", i)
         if not self.cb_usb.count():
-            self.cb_usb.addItem("No camera found", 0)
+            self.cb_usb.addItem("No camera found", None)
 
     def _pick_file(self):
         p, _ = QFileDialog.getOpenFileName(self, "Video file", "", "Video (*.mp4 *.mkv *.avi *.mov)")
@@ -336,7 +336,7 @@ class SettingsTab(QWidget):
 
     def _export_retrain(self):
         d = QFileDialog.getExistingDirectory(self, "Export retraining frames to")
-        if not d:
+        if not d or self.win.locked:          # the app may have locked while the folder dialog was open
             return
         problem = network_path_problem(d)
         if problem:
@@ -344,7 +344,7 @@ class SettingsTab(QWidget):
             return
         if QMessageBox.warning(self, "Export", "The exported frames are NOT encrypted. Continue?",
                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) \
-                != QMessageBox.StandardButton.Yes:
+                != QMessageBox.StandardButton.Yes or self.win.locked:
             return
         n = self.app.export_retrain(d)
         QMessageBox.information(self, "Export", f"Exported {n} frame(s).")
@@ -367,6 +367,11 @@ class SettingsTab(QWidget):
         if self.cb_relay.currentData() == "modbus" and not lan.is_private_ipv4(mb):
             QMessageBox.warning(self, "Relay", "The Modbus module must have a private LAN IP address.")
             return
+        if src == "file" and self.ed_file.text().strip():
+            problem = network_path_problem(self.ed_file.text().strip())   # a mapped drive = SMB traffic
+            if problem:
+                QMessageBox.warning(self, "Video file", problem)
+                return
         d = self.ed_dir.text().strip()
         problem = recordings_dir_problem(d)
         if problem:
@@ -380,7 +385,8 @@ class SettingsTab(QWidget):
             return
         values = {
             "camera_name": self.ed_cam_name.text().strip() or "Camera 1", "source_type": src,
-            "camera_index": int(self.cb_usb.currentData() or 0), "rtsp_url": url if src == "rtsp" else s["rtsp_url"],
+            # "No camera found" carries None: keep the configured index instead of silently saving 0
+            "camera_index": int(s["camera_index"] if self.cb_usb.currentData() is None else self.cb_usb.currentData()), "rtsp_url": url if src == "rtsp" else s["rtsp_url"],
             "rtsp_transport": self.cb_transport.currentText(), "replay_file": self.ed_file.text().strip(),
             "require_firewall_for_rtsp": self.chk_strict_fw.isChecked(),
             "low_light_enhance": self.chk_low.isChecked(),

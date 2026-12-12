@@ -172,7 +172,7 @@ class ReportsTab(QWidget):
     def _target(self, suffix: str, filt: str) -> Path | None:
         name = f"PlantGuard-report-{time.strftime('%Y%m%d')}{suffix}"
         path, _ = QFileDialog.getSaveFileName(self, "Save report", name, filt)
-        if not path:
+        if not path or self.win.locked:       # the app may have locked while the file dialog was open
             return None
         problem = network_path_problem(path)
         if problem:

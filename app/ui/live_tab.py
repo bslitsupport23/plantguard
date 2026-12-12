@@ -92,7 +92,7 @@ class LiveTab(QWidget):
 
     # ------------------------------------------------------------ refresh
     def _tick(self):
-        if not self.isVisible():
+        if not self.isVisible() or self.window().isMinimized():      # no work while minimised
             return
         frame, _ts, seq = self.app.src.latest()
         alarms = self.app.events.active_alarms()

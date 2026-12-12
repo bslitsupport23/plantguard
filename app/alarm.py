@@ -110,16 +110,36 @@ class Relay:
         self._lock = threading.Lock()
         self.last_error: str | None = None
         self._timer = None
+        # the device that was switched ON: OFF always goes to it, even if the relay settings were changed
+        # (or set to "none") while the hooter was sounding - otherwise it would stay latched on
+        self._on_cfg: dict | None = None
+        self._retrying = False
 
-    def _set(self, on: bool):
-        kind = self.s["relay_type"]
+    _KEYS = ("relay_type", "relay_serial_port", "relay_serial_on", "relay_serial_off",
+             "relay_modbus_host", "relay_modbus_coil")
+
+    def _cfg(self) -> dict:
+        return {k: self.s[k] for k in self._KEYS}
+
+    @staticmethod
+    def _set_cfg(cfg: dict, on: bool):
+        kind = cfg["relay_type"]
         if kind == "serial":
             import serial  # pyserial
-            data = bytes.fromhex(str(self.s["relay_serial_on" if on else "relay_serial_off"]).replace(" ", ""))
-            with serial.Serial(str(self.s["relay_serial_port"]), 9600, timeout=1) as port:
+            data = bytes.fromhex(str(cfg["relay_serial_on" if on else "relay_serial_off"]).replace(" ", ""))
+            with serial.Serial(str(cfg["relay_serial_port"]), 9600, timeout=1) as port:
                 port.write(data)
         elif kind == "modbus":
-            modbus_write_coil(str(self.s["relay_modbus_host"]).strip(), int(self.s["relay_modbus_coil"]), on)
+            modbus_write_coil(str(cfg["relay_modbus_host"]).strip(), int(cfg["relay_modbus_coil"]), on)
+
+    def _set(self, on: bool):
+        if on:
+            cfg = self._cfg()
+            self._set_cfg(cfg, True)
+            self._on_cfg = cfg
+        else:
+            self._set_cfg(self._on_cfg or self._cfg(), False)
+            self._on_cfg = None
 
     def pulse(self):
         if self.s["relay_type"] == "none":
@@ -154,13 +174,38 @@ class Relay:
                 self.last_error = str(e)
                 log.warning("relay off failed (try %d): %s", i + 1, e)
                 time.sleep(1.0)
+        self._retry_later()
         return False
+
+    def _retry_later(self):
+        """OFF failed (port busy, module rebooting): keep trying every 30 s for up to an hour."""
+        if self._retrying or self._closed:
+            return
+        self._retrying = True
+
+        def work():
+            try:
+                for _ in range(120):
+                    time.sleep(30)
+                    with self._lock:
+                        if self._on_cfg is None or time.time() < self._off_at:
+                            return             # switched off meanwhile, or a new pulse owns the relay
+                        try:
+                            self._set(False)
+                            log.info("relay switched off on a later retry")
+                            return
+                        except Exception as e:
+                            self.last_error = str(e)
+                log.error("relay could not be switched off for an hour - check the hooter / beacon")
+            finally:
+                self._retrying = False
+        threading.Thread(target=work, daemon=True, name="RelayOffRetry").start()
 
     def release(self):
         """Switch the hooter / beacon off at exit - a latched relay would sound until power-cycled."""
         with self._lock:                      # waits for a pulse that is switching on right now
             self._closed = True
-            if self.s["relay_type"] == "none" or not self._off_at:
+            if self._on_cfg is None:           # nothing was switched on (or it is already off)
                 return
             self._off_with_retry()
 

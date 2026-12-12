@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .geometry import box_overlap_poly, dist, expand, foot, iou, segments_cross, side_of_line
+from .ppe import ABSENCE_CONF
 from .runtime import KP
 
 # type -> (label, default severity, category)
@@ -60,6 +61,7 @@ EVENT_TYPES: dict[str, tuple[str, str, str]] = {
     "camera_dark": ("Camera image too dark", "medium", "Camera"),
     "camera_glare": ("Camera blinded by glare", "low", "Camera"),
     "signal_lost": ("Video signal lost", "high", "Camera"),
+    "engine_fault": ("AI analysis stopped (software fault)", "high", "Camera"),
 }
 CATEGORIES = ("PPE", "Fire", "Zone", "Behaviour", "Vehicle", "Housekeeping", "Process", "Camera")
 VEHICLES = {"car", "truck", "bus", "motorcycle", "forklift", "loader", "dumper", "tractor", "vehicle"}
@@ -77,6 +79,7 @@ class Finding:
     conf: float = 0.0
     detail: str = ""
     severity: str = ""
+    inferred: bool = False        # PPE "missing" inferred from absence (no negative class): no real confidence
 
 
 @dataclass
@@ -258,10 +261,13 @@ class RuleEngine:
                 status[item] = verdict
                 key = f"no_{item}:{t.id}"
                 if self.p.held(key, verdict is False, ctx.now, need_s):
-                    conf = float(np.mean([c for (_t, w, c) in hist if not w] or [0.5]))
+                    negs = [c for (_t, w, c) in hist if not w]
+                    conf = float(np.mean(negs or [0.5]))
+                    inferred = bool(negs) and all(abs(c - ABSENCE_CONF) < 1e-9 for c in negs)
                     out.append(Finding(f"no_{item}", key, box=t.box, track_id=t.id,
                                        zone_id=zone.id if zone else "", zone_name=zone.name if zone else "",
-                                       conf=conf, severity=zone.severity if zone and zone.severity else ""))
+                                       conf=conf, severity=zone.severity if zone and zone.severity else "",
+                                       inferred=inferred))
             t.attrs["ppe_status"] = status
         return out
 
@@ -347,9 +353,10 @@ class RuleEngine:
                         out.append(Finding("loitering", key, box=t.box, zone_id=z.id, zone_name=z.name,
                                            track_id=t.id, detail=f"> {dwell:.0f} s"))
             mx = int(z.param("max_people", 0) or 0)
-            if mx > 0 and self.p.held(f"crowd:{z.id}", len(people) > mx, ctx.now, 5.0):
+            n_conf = sum(1 for p in people if p.confirmed)      # a 1-frame flicker is not a person
+            if mx > 0 and self.p.held(f"crowd:{z.id}", n_conf > mx, ctx.now, 5.0):
                 out.append(Finding("crowding", f"crowd:{z.id}", zone_id=z.id, zone_name=z.name,
-                                   detail=f"{len(people)} people (limit {mx})"))
+                                   detail=f"{n_conf} people (limit {mx})"))
             lone = float(z.param("lone_worker_minutes", 0) or 0)
             if lone > 0:
                 n = sum(1 for t in people if t.confirmed)
@@ -523,6 +530,8 @@ class RuleEngine:
             a, b = z.pixels(ctx.w, ctx.h)[:2]
             cnt = self.counters.setdefault(z.id, {"in": 0, "out": 0})
             for t in ctx.persons:
+                if not t.confirmed:           # a 2-hit flicker track must not trip a line or count
+                    continue
                 if len(t.history) < 2:
                     continue
                 p0, p1 = t.history[-2][1:3], t.history[-1][1:3]

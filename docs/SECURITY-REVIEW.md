@@ -26,7 +26,7 @@ Build/supply chain:
 - Installs are wheels only (`--only-binary=:all:`, so no `setup.py` runs).
 - PyInstaller and pip-audit versions are pinned.
 - A separate release job with write permission runs no build code.
-- Model downloads are rejected unless their SHA-256 matches `PINNED`.
+- YOLOX and RTMPose downloads are rejected unless their SHA-256 matches `PINNED`. **YuNet is not hash-pinned yet** (fixed commit only); its hash is printed in the build log.
 - YuNet comes from a fixed opencv_zoo commit.
 - A tagged release fails without the detector and pose models.
 
@@ -54,7 +54,7 @@ Build/supply chain:
 ## 3. Residual risks (accepted or for later)
 
 1. **In-process FFmpeg parsing** of the camera stream. A decoder CVE plus a compromised camera could mean code execution as the user. Keep opencv-python updated (see `native-components.txt`). A separate decoder process would be the long-term fix.
-2. **No hashed lock file.** Versions are pinned, but `pip install --require-hashes` is not used yet. `build-dependencies.txt` records what was built.
+2. **No lock file.** `requirements.txt` has only lower bounds (security floors), so every CI run installs the newest release of each library and its dependencies. `pip install --require-hashes` is not used. `build-dependencies.txt` records exactly what each build contained - compare it between releases.
 3. **DLL search order.** Install the exe in a folder normal users cannot write to (e.g. `C:\Program Files\PlantGuard`), not on the Desktop or in Downloads.
 4. **One PIN, no admin/operator split.** Anyone with the PIN can mute, delete, export and change settings. All of it is audited.
 5. **Audit log continues after a detected break** (a warning is stored). There is no external log shipping, by design (offline).
@@ -108,3 +108,52 @@ A second pass over every module (engine, events/data, UI, security). A file-by-f
 - Security tab keeps the audit-verify result instead of overwriting it.
 
 **Still residual** (see section 3 as well): a fall can break the person track; IR switching can still trigger flicker-fire; compliance uses nominal frame time; native file dialogs and long blocking calls on the UI thread; YuNet face-model hash is not pinned in the manifest; camera IPs appear in `app.log`; firewall "Enabled" check only verifies the rules exist (netsh output is localised).
+
+## 6. Third round - independent deep review (v2.3.0)
+
+Four fresh reviewers (engine, events/startup/tests, security/build, UI) read the code without the earlier conclusions. Every finding below was checked against the code before it was fixed. Regression tests: `tests/test_review_round3.py`.
+
+**Found by checking the tests against the code**
+- `test_manager_applies_extra_hold` would have failed. The confidence-gate exemption for inferred PPE matched the magic value 0.5, so any finding with a confidence of exactly 0.5 skipped the gate. Now `Finding.inferred` is an explicit flag, set only when every negative observation came from absence inference.
+
+**Detection**
+- A second **man-down / vehicle near-miss** outside any zone was blocked for the whole cooldown, because the zone key `man_down:` covered the whole view. Critical findings outside zones now de-duplicate per person only.
+- **Zone parameters** are type-checked and clamped (`zones.clean_params`, `PARAM_RANGES`). One text or NaN value in an imported file used to raise on every frame and stop all detection, or silently disable a rule. The editor uses the same ranges (0-1 for fractions, no negative durations).
+- **Engine thread can no longer die silently.** The whole frame loop is guarded. After 20 failures in a row an `engine_fault` alarm is raised, and the status bar shows "AI FAULT".
+- Clock set back: the rule GC timer, the lone-worker memory, line crossings and the glare timer are reset too.
+- Tripwire, counting gate and crowding use confirmed tracks only (as documented).
+- RTSP reconnect: a stale "last frame" time from the previous connection no longer causes an instant reconnect loop.
+
+**Events, alarm, startup**
+- **Storage cap:** only files of known events are counted. Files of an older vault used to make every hourly run shred *all* current evidence.
+- Deleting an event while its clip is still recording: the clip job shreds the file when it finishes, instead of leaving it on disk forever.
+- **Relay:** OFF always goes to the device that was switched ON, even if the relay settings were changed meanwhile. A failed OFF is retried every 30 s for an hour.
+- **Startup errors** show a message ("safety monitoring is NOT running") instead of the process ending silently. A database that decrypts but is not valid is set aside like a damaged one. A locked file is *not* treated as damaged, because starting empty would overwrite it.
+- Shutdown: each step runs on its own. A playing clip is released before the temp folder is wiped. Partial plaintext from a failed export is shredded, not just unlinked.
+- Settings are type-checked on load and update (`config._coerce`). A wrong type keeps the default for that key only.
+- `APP_VERSION` is now 2.3.0 (it was still 1.0.0).
+
+**Security**
+- **Zone import error text** contained the zone name from the file inside an AutoText message box. A name like `<img src=file://host/...>` could make Qt open an SMB/WebDAV connection that no PlantGuard control can block. The message no longer contains file text, and it is escaped.
+- "Verify all evidence" now checks clips strictly. A clip whose end was cut off is reported as INCOMPLETE instead of "unmodified".
+- `TrustedFFmpeg.popen/run` refuse any input without the local-only protocol whitelist (the docstring promised it; now the code enforces it).
+- Recovery files with weakened scrypt parameters are refused.
+- Restoring from a recovery key while old data exists now stores the same permanent warning as creating a new vault.
+- Zone import and the replay video file refuse network paths (mapped drives and UNC paths).
+
+**UI**
+- **Lock privacy cover.** The tabs are hidden while locked. Without a tray icon, the window used to show live video behind the PIN prompt when restored from the taskbar.
+- Work that was waiting in a native file dialog when the app locked (export, import, report, recovery-key save) is cancelled, not carried out over the locked window.
+- The camera scan no longer saves index 0 when no camera is found. The Live tab does no work while minimised.
+
+**Still residual after this round** (accepted, documented in SECURITY-MODEL.md section "Residual risks")
+- DNS lookups by native code are not blocked by the per-program firewall rule. The plant PC should have no DNS server configured.
+- Asyncio-based sockets might bypass the Python guard (PlantGuard does not use asyncio).
+- Rolling back state, audit log and registry counter together is not detected.
+- Model and ffmpeg hashes are checked against files in the same writable unpack folder. Code signing is recommended.
+- No dependency lock file; YuNet is not hash-pinned.
+- Strict network mode is still off by default, because it needs administrator rights once.
+- Security-relevant settings in the Security tab (auto-lock 0, capture block off) need no PIN re-entry. Silencing the siren from the tray works while locked (audited).
+- Long blocking calls on the UI thread (UAC/netsh, camera scan, audit verify, a 1 s relay test), and dialogs that are never freed.
+- Man-down cannot fire with the HOG fallback (no detector model). This is documented in DETECTIONS.md.
+- Clip jobs still encoding 30 s after shutdown starts are killed, so their clip is lost.

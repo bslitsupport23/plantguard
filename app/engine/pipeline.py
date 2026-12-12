@@ -116,6 +116,7 @@ class Engine(threading.Thread):
         self.pose = None
         self.mode: dict[str, str] = {}
         self.problems: list[str] = []
+        self.fault = ""                    # last frame-loop error while detection keeps failing ("" = OK)
         self.tracker = Tracker(high=0.5, low=0.25)
         self.fire = FireAnalyzer()
         self.analytics = SceneAnalytics()
@@ -188,29 +189,51 @@ class Engine(threading.Thread):
 
     # ------------------------------------------------------------ loop
     def run(self):
-        self._load_models()
+        try:
+            self._load_models()
+        except Exception as e:                 # never end the thread: fallbacks (HOG, colour) still work
+            log.exception("model loading failed")
+            self.problems = [f"AI models could not be loaded: {e}"]
+        fails = 0
         while not self._stop_evt.is_set():
-            if self.paused:
-                self._stop_evt.wait(0.2)
-                continue
-            frame, ts, seq = self.src.latest()
-            now = time.time()
-            self._clock_guard(now)
-            if frame is None or seq == self._seq:
-                if not self.src.signal_ok():
-                    self._signal_lost(now)
-                self._stop_evt.wait(0.02)
-                continue
-            self._seq = seq
-            t0 = time.perf_counter()
+            # the WHOLE loop body is guarded: an exception anywhere would otherwise end the engine
+            # thread for good while the Live tab keeps showing video - monitoring would look normal
             try:
+                if self.paused:
+                    self._stop_evt.wait(0.2)
+                    continue
+                frame, ts, seq = self.src.latest()
+                now = time.time()
+                self._clock_guard(now)
+                if frame is None or seq == self._seq:
+                    if not self.src.signal_ok():
+                        self._signal_lost(now)
+                    self._stop_evt.wait(0.02)
+                    continue
+                self._seq = seq
+                t0 = time.perf_counter()
                 self._step(frame, now, seq)
-            except Exception:
-                log.exception("pipeline step failed")
+                fails = 0
+                self.fault = ""
+                self._loop_times.append(time.perf_counter() - t0)
+                period = 1.0 / max(1.0, float(self.s["detector_fps"]))
+                self._stop_evt.wait(max(0.0, period - (time.perf_counter() - t0)))
+            except Exception as e:
+                fails += 1
+                log.exception("pipeline step failed (%d in a row)", fails)
+                self.fault = f"{type(e).__name__}: {str(e)[:120]}"
+                if fails == 20:                # about 10 s of nothing but errors: raise an alarm once
+                    self._engine_fault()
                 self._stop_evt.wait(0.5)
-            self._loop_times.append(time.perf_counter() - t0)
-            period = 1.0 / max(1.0, float(self.s["detector_fps"]))
-            self._stop_evt.wait(max(0.0, period - (time.perf_counter() - t0)))
+
+    def _engine_fault(self):
+        try:
+            from .rules import Finding
+            self.events.submit([Finding("engine_fault", "engine_fault",
+                                        detail=f"detection is not running - {self.fault}"[:200])],
+                               None, time.time())
+        except Exception:
+            log.exception("could not raise the engine-fault alarm")
 
     def _clock_guard(self, now):
         """Wall time is used (events, schedules), so a clock set BACKWARDS would make every
@@ -226,6 +249,10 @@ class Engine(threading.Thread):
         self.rules.p = type(self.rules.p)()
         self.rules.fire_votes.clear()
         self.rules.smoke_votes.clear()
+        self.rules._gc_at = 0.0               # left in the future, garbage collection would stop
+        self.rules._lone_ok.clear()           # left in the future, an empty zone would count as "alone"
+        self.rules._crossed.clear()
+        self._glare_since = None
 
     def _signal_lost(self, now):
         if now - self._last.get("lost", 0) < 1.0:

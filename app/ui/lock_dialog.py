@@ -251,7 +251,7 @@ class RecoveryExportDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "Save recovery key",
                                               str(Path.home() / "PlantGuard-recovery.mrkey"),
                                               "Recovery key (*.mrkey)")
-        if not path:
+        if not path or not self.isVisible():  # closed by an app lock while the file dialog was open
             return
         from ..config import network_path_problem
         problem = network_path_problem(path)

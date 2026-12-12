@@ -387,6 +387,9 @@ class Vault:
         try:
             doc = json.loads(Path(path).read_text(encoding="utf-8"))
             kdf = doc["kdf"]
+            # the KDF cost comes from the file: refuse a weakened (or absurd) one instead of trusting it
+            if not (2 ** 17 <= int(kdf["n"]) <= 2 ** 18 and int(kdf["r"]) == 8 and 1 <= int(kdf["p"]) <= 4):
+                raise ValueError("unsupported key-derivation parameters")
             k = _scrypt(passphrase, bytes.fromhex(kdf["salt"]), kdf["n"], kdf["r"], kdf["p"])
             master = AESGCM(k).decrypt(bytes.fromhex(doc["nonce"]),
                                        base64.b64decode(doc["ciphertext"]), b"MR-recovery-v1")

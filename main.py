@@ -25,7 +25,8 @@ log = logging.getLogger("main")
 def _fatal(msg: str):
     from PySide6.QtWidgets import QMessageBox
     QMessageBox.critical(None, "PlantGuard", msg)
-    sys.exit(1)
+    logging.shutdown()
+    os._exit(1)          # not sys.exit: a half-started engine thread must not keep an invisible process alive
 
 
 def _evidence_dirs() -> list:
@@ -91,12 +92,19 @@ def _open_vault(app):
             got = ask_recovery_file(None)
             if not got:
                 sys.exit(0)
+            leftovers = _existing_data()
             try:
                 if not _confirm_recovery_matches(got):
                     sys.exit(0)
                 vault.restore_from_recovery(*got)
             except VaultError as e:
                 _fatal(str(e))
+            if leftovers:
+                # vault.key was missing while data existed: same permanent warning as the new-vault path,
+                # so "delete the key + restore a self-made recovery file" is never silent
+                vault.set("warnings", list(vault.get("warnings", []) or []) +
+                          [f"The vault was restored from a recovery key (fingerprint {vault.fingerprint}) while "
+                           "data from an earlier vault existed (" + ", ".join(leftovers[:6]) + ")."])
         else:
             leftovers = _existing_data()
             if leftovers:
@@ -279,21 +287,28 @@ def main():
     show_timer.timeout.connect(_answer_show_requests)
     show_timer.start(400)
     vault, created = _open_vault(app)
-    audit = AuditLog(paths.AUDIT_FILE, vault.audit_key,
-                     get_anchor=lambda: vault.get("anchor"), set_anchor=lambda a: vault.set("anchor", a))
-    if audit.startup_warning:
-        vault.set("warnings", list(vault.get("warnings", []) or []) + [audit.startup_warning])
-    unclean = paths.RUNNING_MARKER.exists()
-    paths.RUNNING_MARKER.write_text("1", encoding="ascii")
-    audit.append("app_start", version=paths.APP_VERSION, frozen=paths.FROZEN,
-                 unclean_previous_exit=unclean, new_vault=created,
-                 ffmpeg_sha256=(ff.sha256 or "")[:16])
+    try:
+        audit = AuditLog(paths.AUDIT_FILE, vault.audit_key,
+                         get_anchor=lambda: vault.get("anchor"), set_anchor=lambda a: vault.set("anchor", a))
+        if audit.startup_warning:
+            vault.set("warnings", list(vault.get("warnings", []) or []) + [audit.startup_warning])
+        unclean = paths.RUNNING_MARKER.exists()
+        paths.RUNNING_MARKER.write_text("1", encoding="ascii")
+        audit.append("app_start", version=paths.APP_VERSION, frozen=paths.FROZEN,
+                     unclean_previous_exit=unclean, new_vault=created,
+                     ffmpeg_sha256=(ff.sha256 or "")[:16])
 
-    from app.app_state import AppState
-    from app.ui import MainWindow
-    state = AppState(vault, audit, ff)
-    apply_theme(app, state.s.get("theme", "system"))
-    state.start()
+        from app.app_state import AppState
+        from app.ui import MainWindow
+        state = AppState(vault, audit, ff)
+        apply_theme(app, state.s.get("theme", "system"))
+        state.start()
+    except Exception as e:
+        # the exe has no console: without this a startup error (file locked by antivirus, damaged
+        # database...) would end the process silently - no tray icon, no monitoring, no message
+        log.exception("startup failed")
+        _fatal(f"PlantGuard could not start, so safety monitoring is NOT running.\n\n{type(e).__name__}: "
+               f"{str(e)[:300]}\n\nDetails: {paths.LOG_DIR / 'app.log'}")
 
     try:
         if state.s["start_with_windows"]:
@@ -328,6 +343,14 @@ def main():
 
     code = app.exec()
     show_timer.stop()
+    # Quit from the tray while a clip plays: exec() of the player returns without done(), so release the
+    # decrypted copy here - otherwise the media player still holds it when TMP_DIR is wiped
+    from app.ui.player import PlayerDialog
+    for dlg in window.findChildren(PlayerDialog):
+        try:
+            dlg._release()
+        except Exception:
+            log.exception("player release at exit")
     if window.tray:
         window.tray.hide()                 # disappears from the tray immediately
     window.hide()

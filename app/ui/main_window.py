@@ -140,6 +140,9 @@ class MainWindow(QMainWindow):
         for dlg in self.findChildren(QDialog):
             if dlg.isVisible() and not isinstance(dlg, UnlockDialog):
                 dlg.reject()
+        # privacy cover: while locked the window shows nothing (no live video, no snapshot) - also while
+        # it is restored from the taskbar and the PIN prompt is up. Hidden tabs also stop their refresh.
+        self.tabs.setVisible(False)
         # without a tray icon a hidden window could never be reopened: minimise instead
         if self.tray is not None:
             self.hide()
@@ -159,6 +162,7 @@ class MainWindow(QMainWindow):
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return False
             self.locked = False
+            self.tabs.setVisible(True)
             self.last_activity = time.monotonic()
             self._refresh_tray()
             return True
@@ -189,6 +193,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         if self.locked:
+            self.tabs.setVisible(False)
             if self.tray is not None:
                 QTimer.singleShot(0, self.hide)
             elif not self.isMinimized():
@@ -235,6 +240,10 @@ class MainWindow(QMainWindow):
         if eng.paused:
             self.sb_eng.setText("● AI paused")
             self.sb_eng.setStyleSheet("color:#f39c12;")
+        elif getattr(eng, "fault", ""):
+            self.sb_eng.setText("● AI FAULT - detection not running")
+            self.sb_eng.setToolTip(eng.fault)
+            self.sb_eng.setStyleSheet("color:#e74c3c;font-weight:600;")
         elif eng.ready.is_set():
             self.sb_eng.setText(f"● AI {eng.result.fps:.1f}/s")
             self.sb_eng.setStyleSheet("color:#2ecc71;")

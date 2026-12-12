@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QWidget)
 
 from ..config import network_path_problem
-from ..engine.zones import KINDS, PPE_ITEMS, SEVERITY, Zone
+from ..engine.zones import KINDS, PPE_ITEMS, SEVERITY, Zone, clean_params, param_range
 from .video import VideoCanvas
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -186,18 +186,19 @@ class ZonesTab(QWidget):
         self._param_widgets = {}
         defaults = KINDS[z.kind]["params"]
         for key, dv in defaults.items():
-            v = z.params.get(key, dv)
+            v = clean_params(z.kind, z.params).get(key, dv)     # never int("abc") half-way through the form
+            lo, hi = param_range(key)
             if isinstance(dv, bool):
                 w = QCheckBox()
                 w.setChecked(bool(v))
             elif isinstance(dv, int):
                 w = QSpinBox()
-                w.setRange(-1, 100000)
+                w.setRange(int(lo), int(hi))
                 w.setValue(int(v))
             else:
                 w = QDoubleSpinBox()
                 w.setDecimals(4 if key in ("meters_per_pixel", "motion_threshold") else 2)
-                w.setRange(-1.0, 100000.0)
+                w.setRange(float(lo), float(hi))
                 w.setSingleStep(0.01 if abs(float(dv)) < 2 else 1.0)
                 w.setValue(float(v))
             self.params_form.addRow(PARAM_LABELS.get(key, key), w)
@@ -375,6 +376,7 @@ class ZonesTab(QWidget):
         z.required_ppe = [k for k, c in self._ppe_boxes.items() if c.isChecked()]
         for key, w in self._param_widgets.items():
             z.params[key] = w.isChecked() if isinstance(w, QCheckBox) else w.value()
+        z.params = clean_params(z.kind, z.params)
         self.zs.save()
         self.app.audit.append("zone_changed", zone=z.id, kind=z.kind)
         self._reload_list(select=z.id)
@@ -390,7 +392,7 @@ class ZonesTab(QWidget):
 
     def _export(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export zones", "plantguard-zones.json", "JSON (*.json)")
-        if not path:
+        if not path or self.win.locked:        # the app may have locked while the file dialog was open
             return
         problem = network_path_problem(path)
         if problem:
@@ -408,16 +410,21 @@ class ZonesTab(QWidget):
 
     def _import(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import zones", "", "JSON (*.json)")
-        if not path:
+        if not path or self.win.locked:        # the app may have locked while the file dialog was open
+            return
+        problem = network_path_problem(path)  # reading from a share would open an SMB connection
+        if problem:
+            QMessageBox.warning(self, "Import", problem)
             return
         if QMessageBox.question(self, "Import zones", "Replace ALL current zones with the imported ones?") \
-                != QMessageBox.StandardButton.Yes:
+                != QMessageBox.StandardButton.Yes or self.win.locked:
             return
         try:
             with open(path, encoding="utf-8") as f:
                 self.zs.import_json(f.read())
         except Exception as e:
-            QMessageBox.warning(self, "Import", f"Could not import: {e}")
+            # escaped: the error text can contain text from the file (rich-text <img src=//host> injection)
+            QMessageBox.warning(self, "Import", f"<p>Could not import: {html.escape(str(e))}</p>")
             return
         self.app.audit.append("zones_imported", count=len(self.zs.zones))
         self._reload_list()

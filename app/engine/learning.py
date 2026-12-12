@@ -43,10 +43,10 @@ from ..security import crypto
 KIND = "learning"
 # never silenced completely - only downgraded to "review" (visible, no siren)
 CRITICAL = {"fire", "smoke", "hot_spot", "man_down", "under_load", "vehicle_proximity", "conveyor_person",
-            "no_fire_suit", "no_harness", "sos", "signal_lost"}
-NOT_LEARNABLE = {"signal_lost"}
+            "no_fire_suit", "no_harness", "sos", "signal_lost", "engine_fault"}
+NOT_LEARNABLE = {"signal_lost", "engine_fault"}
 # events produced once per occurrence (no continuous finding stream) - no extra hold possible
-INSTANT = {"tripwire", "smoking"}
+INSTANT = {"tripwire", "smoking", "engine_fault"}
 MAX_SAMPLES = 5000
 DESC_LEN = 144 + 128
 

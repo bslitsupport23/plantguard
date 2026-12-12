@@ -3,6 +3,7 @@
 This guide explains, for every part of the code, **what it does, where it is, and what to check**. Read it next to the code.
 
 - Line numbers are approximate (the code keeps changing). Search for the function name instead (Ctrl+F / `grep -n`).
+- **Start with [TECH-STACK](TECH-STACK.md)**. It covers every library, model and tool used, how the code was reviewed, and what that review could not prove.
 - The detail documents are in `docs/`: [ARCHITECTURE](ARCHITECTURE.md), [MODULES](MODULES.md), [DETECTIONS](DETECTIONS.md), [SETTINGS](SETTINGS.md), [SECURITY-MODEL](SECURITY-MODEL.md), [SECURITY-REVIEW](SECURITY-REVIEW.md) and [DEVELOPMENT](DEVELOPMENT.md).
 
 > **Hinglish mein short:** code ko yeh 4 hisson mein padhiye, ek-ek din ek hissa:
@@ -505,6 +506,36 @@ This guide explains, for every part of the code, **what it does, where it is, an
 | `.github/workflows/build.yml` | Windows build, then a tag-only release job |
 
 ---
+
+### 5.7 Added or changed in v2.3.0 (third review round)
+
+Review these first if you already reviewed v2.2. The reasons are in [SECURITY-REVIEW.md section 6](SECURITY-REVIEW.md).
+
+| File | Function / field | What it does | What to check |
+|---|---|---|---|
+| `app/engine/rules.py` | `Finding.inferred` | True when a PPE "missing" verdict came only from absence inference (no negative class) | Set only in `_ppe` when every negative observation has `ABSENCE_CONF` |
+| `app/events.py` | `EventManager.submit` (cooldown keys) | Critical findings outside a zone de-duplicate per person, not for the whole view | A second man-down by another person within the cooldown alarms again |
+| `app/engine/zones.py` | `PARAM_RANGES`, `param_range`, `clean_params` | Type-check and clamp zone parameters; drop text, NaN and unknown keys | Used in `ZoneSet._zone` (load/import) and in the zone editor (widget ranges + save) |
+| `app/engine/zones.py` | `ZoneSet._zones` | Import errors name the zone by number only | No text from the file reaches a dialog |
+| `app/engine/pipeline.py` | `Engine.run`, `_engine_fault`, `fault` | Whole loop guarded; 20 failures in a row raise `engine_fault`; status bar shows AI FAULT | The thread can never end while the app runs |
+| `app/engine/pipeline.py` | `_clock_guard` | Also resets `_gc_at`, `_lone_ok`, `_crossed`, `_glare_since` | Clock set back: no false lone-worker alarm |
+| `app/engine/rules.py` | `_lines`, crowding in `_zones` | Confirmed tracks only | Flicker tracks do not trip lines or count |
+| `app/sources.py` | `_loop` (`session_start`) | 10 s no-frame timeout counts from the new connection | No instant reconnect loop |
+| `app/events.py` | `retention` | Storage cap counts only files of known events | Orphaned files of an older vault never cause deletion of current evidence |
+| `app/events.py` | `_ClipJob.cancelled`, `delete` | Clip deleted while recording is shredded by the job at the end | No clip left without an event |
+| `app/events.py` | `EventDB._load`, `update`, `decrypt_to` | Invalid DB set aside; empty update ignored; partial plaintext shredded | A locked file still stops startup (no silent overwrite) |
+| `app/alarm.py` | `Relay._on_cfg`, `_set_cfg`, `_retry_later` | OFF goes to the device that was switched ON; failed OFF retried for 1 h | Change relay settings while the hooter sounds: it still switches off |
+| `app/config.py` | `_coerce` | Settings must have the type of their default | A wrong type keeps the default for that key only |
+| `app/ffmpeg_util.py` | `TrustedFFmpeg._check_inputs` | Refuses an `-i` without the local-only protocol whitelist | lavfi test source is the only exception |
+| `app/security/vault.py` | `read_recovery` | Refuses scrypt parameters other than n 2^17-2^18, r 8, p 1-4 | Old recovery files (n 2^17) still work |
+| `main.py` | `main` (startup `try`), `_fatal` | Startup error -> message box, hard exit; PlayerDialogs released after `app.exec()` | No invisible process without monitoring |
+| `main.py` | `_open_vault` (restore path) | Restoring while old data exists stores a permanent warning | Shown in the Security tab |
+| `app/ui/main_window.py` | `lock`, `unlock`, `showEvent`, `_unlock_or_minimize` | Tabs hidden while locked (privacy cover); no-tray mode minimises instead of hiding | Restore from the taskbar while locked shows only the PIN prompt |
+| `app/ui/*_tab.py` | after every `QFileDialog` | `if ... self.win.locked: return` | The app locked during the dialog: nothing is exported or imported |
+| `app/ui/security_tab.py` | `_verify_all` | Strict check of every evidence file; clips being recorded are skipped | A cut-off clip shows INCOMPLETE |
+| `app/ui/settings_tab.py` | `_scan`, `_save` | "No camera found" keeps the configured index; replay file must not be on a network drive | |
+| `app/ui/player.py` | `_shred_retry`, `_external_started` | Temp clip shredded until it is gone; external player opened once | |
+| `tests/test_review_round3.py` | - | Regression tests for this round | Runs in CI |
 
 ## 6. How to test what you reviewed
 

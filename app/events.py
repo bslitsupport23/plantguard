@@ -28,7 +28,6 @@ import cv2
 import numpy as np
 
 from .engine.learning import CRITICAL, INSTANT, AdaptiveTuner, LearningStore
-from .engine.ppe import ABSENCE_CONF
 from .engine.rules import EVENT_TYPES, Finding, category, default_severity, label
 from .ffmpeg_util import LOCAL_ONLY
 from .security import crypto, shred
@@ -102,15 +101,24 @@ class EventDB:
         for p in (self.path, self.path.with_suffix(".bak")):
             if not p.exists():
                 continue
+            # OSError (file locked by antivirus, no access) is NOT caught: starting with an empty database
+            # would overwrite the real one at the next save - the start-up error message is the safe outcome
             try:
                 blob = crypto.read_encrypted_file(p, self._kek, KIND_DB)
             except crypto.IntegrityError as e:
                 self.load_error = f"{p.name}: {e}"
                 continue
-            if hasattr(self.db, "deserialize") and blob[:16] == b"SQLite format 3\x00":
-                self.db.deserialize(blob)
-            else:
-                self.db.executescript(blob.decode("utf-8"))
+            try:
+                if hasattr(self.db, "deserialize") and blob[:16] == b"SQLite format 3\x00":
+                    self.db.deserialize(blob)
+                else:
+                    self.db.executescript(blob.decode("utf-8"))
+            except (sqlite3.Error, UnicodeDecodeError, ValueError, MemoryError) as e:
+                # decrypts, but is not a valid database: try the backup, then set both aside
+                self.load_error = f"{p.name}: not a valid database ({type(e).__name__})"
+                self.db = sqlite3.connect(":memory:", check_same_thread=False)   # drop half-loaded data
+                self.db.execute("PRAGMA temp_store=MEMORY")
+                continue
             self.db.execute("PRAGMA temp_store=MEMORY")
             if p != self.path:
                 self.load_error = "event database was damaged - restored the previous copy"
@@ -156,6 +164,8 @@ class EventDB:
             return
         with self._lock:
             cols = ", ".join(f"{k}=?" for k in fields if k in _COLUMNS)
+            if not cols:                       # no real column: "SET  WHERE" would be invalid SQL
+                return
             self.db.execute(f"UPDATE events SET {cols} WHERE id=?",
                             [v for k, v in fields.items() if k in _COLUMNS] + [eid])
             self.dirty = True
@@ -253,7 +263,7 @@ class EvidenceStore:
                     f.write(chunk)
         except Exception:
             try:
-                Path(out).unlink()
+                shred.shred_file(Path(out))    # partial PLAINTEXT: shred, not just unlink
             except OSError:
                 pass
             raise
@@ -300,6 +310,7 @@ class _ClipJob(threading.Thread):
         self.frames = list(mgr.ring.since(t_event - float(s["preroll_seconds"])))
         self._lock = threading.Lock()
         self._done = threading.Event()
+        self.cancelled = False            # its event was deleted while recording: shred the clip at the end
 
     def feed(self, item):
         with self._lock:
@@ -319,13 +330,17 @@ class _ClipJob(threading.Thread):
             self._done.set()
         with self._lock:
             frames = sorted({t: j for t, j in self.frames}.items())   # de-dup by timestamp
-        if len(frames) < 3:
+        if len(frames) < 3 or self.cancelled:
             return
         try:
             ok = self._encode(frames)
         except Exception:
             log.exception("clip encode failed")
             ok = False
+        if self.cancelled:                # deleted during encoding: no row refers to this clip any more
+            if self.mgr.evidence is not None:
+                self.mgr.evidence.remove(self.eid, ("clip",))
+            return
         self.mgr._clip_finished(self.eid, ok)
 
     def _encode(self, frames) -> bool:
@@ -415,16 +430,17 @@ class EventManager:
                     continue
                 # the confidence gate never applies to critical rules: their fixed / inferred confidences
                 # (e.g. an inferred "no harness" = 0.5) would otherwise be silently dropped for 30 days
-                # nor to inferred PPE (always exactly ABSENCE_CONF): the gate would become a hidden mute;
-                # the extra hold above still makes them stricter after false alarms
-                if tune.conf_add and f.type not in CRITICAL and 0.0 < f.conf < 1.0 \
-                        and abs(f.conf - ABSENCE_CONF) > 1e-6 \
+                # nor to inferred PPE (Finding.inferred - it has no real confidence): the gate would become a
+                # hidden mute; the extra hold above still makes them stricter after false alarms
+                if tune.conf_add and f.type not in CRITICAL and not f.inferred and 0.0 < f.conf < 1.0 \
                         and f.conf < min(0.95, self._base_conf(f.type) + tune.conf_add):
                     continue
             with self._lock:
-                # zone-level de-dup as well, so one person walking around does not
-                # generate one alert per tracker id switch
-                keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if f.zone_id or f.track_id is not None else [])
+                # zone-level de-dup as well, so one person walking around does not generate one alert per
+                # tracker id switch. Not for a critical finding outside any zone: "man_down:" would cover the
+                # whole view, and a second worker collapsing within the cooldown would get no alarm
+                zone_key = (f.zone_id or f.track_id is not None) and not (f.type in CRITICAL and not f.zone_id)
+                keys = [f.key] + ([f"{f.type}:{f.zone_id}"] if zone_key else [])
                 # suppressed keys are stored up to 9 cooldowns ahead on purpose; anything further in the
                 # future means the clock was set back - such an entry must not block alarms for hours
                 if any(-10.0 * cool < now - self._last.get(k, -1e9) < cool for k in keys):
@@ -597,6 +613,9 @@ class EventManager:
                                             (owner, eid)).fetchone()
             self.evidence.remove(eid, ("snap", "raw"))
             if not shared:
+                for j in list(self._jobs):       # still recording: the job shreds the clip when it ends
+                    if j.eid == owner and j.is_alive():
+                        j.cancelled = True
                 self.evidence.remove(owner, ("clip",))
         self.db.delete(eid)
         if self.audit:
@@ -674,11 +693,27 @@ class EventManager:
                 removed += 1
         cap = float(self.s["max_storage_gb"]) * 1e9
         if self.evidence and cap > 0:
-            size = self.evidence.size_bytes()
+            old_first = sorted(self.db.older_than(time.time() + 86400), key=lambda x: x.ts)   # all, oldest first
+            # count only files that belong to events in the database. Files of an older vault (after
+            # "start a new empty vault") or of a set-aside database cannot be deleted here; counting them
+            # would make every run shred ALL current evidence and still never get under the cap.
+            known = set()
+            for e in old_first:
+                known.update(self.evidence.path(e.id, p) for p in ("snap", "raw", "clip"))
+                known.add(self.evidence.path(e.clip_id or e.id, "clip"))
+            size = 0
+            for f in known:
+                try:
+                    size += f.stat().st_size
+                except OSError:
+                    pass
+            other = self.evidence.size_bytes() - size
+            if other > cap * 0.5:
+                log.warning("%.1f GB of evidence files belong to no event (older vault?) - not counted",
+                            other / 1e9)
             if size > cap:
                 # oldest first, but critical evidence younger than 30 days only goes when nothing else is left
                 young = time.time() - 30 * 86400
-                old_first = sorted(self.db.older_than(time.time() + 86400), key=lambda x: x.ts)   # all, oldest first
                 keep = [e for e in old_first if e.severity == "critical" and e.ts > young]
                 ordered = [e for e in old_first if not (e.severity == "critical" and e.ts > young)] + keep
                 for e in ordered:

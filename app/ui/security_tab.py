@@ -264,9 +264,18 @@ class SecurityTab(QWidget):
             kek = self.app.vault.kek
             for i, p in enumerate(files, 1):
                 eid, part = p.name.split(".")[0], p.name.split(".")[1] if p.name.count(".") >= 2 else "?"
+                if part == "clip" and any(j.eid == eid and j.is_alive() for j in list(self.app.events._jobs)):
+                    self.sig.verify_progress.emit(i, len(files))
+                    continue                    # still being recorded - it has no final block yet
                 try:
-                    for _chunk in crypto.EncryptedReader(p, kek, f"{part}:{eid}").chunks(allow_truncated=(part == "clip")):
+                    # strict for every file: a clip whose end was cut off must NOT pass as "unmodified"
+                    for _chunk in crypto.EncryptedReader(p, kek, f"{part}:{eid}").chunks(allow_truncated=False):
                         pass
+                except crypto.IntegrityError as e:
+                    msg = str(e)
+                    if "truncated" in msg:
+                        msg = "INCOMPLETE - the end is missing (recording interrupted by a crash, or cut off)"
+                    bad.append(f"{p.name}: {msg}")
                 except Exception as e:
                     bad.append(f"{p.name}: {e}")
                 self.sig.verify_progress.emit(i, len(files))

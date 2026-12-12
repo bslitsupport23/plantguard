@@ -37,16 +37,19 @@ def _fmt(ms: int) -> str:
 
 
 def _shred_retry(p):
-    """An external player may still hold the decrypted copy open - keep trying for 10 min."""
+    """An external player may still hold the decrypted copy open - keep trying until it is gone
+    (every 5 s for 10 min, then every minute). The app wipes TMP_DIR at exit and at start as well."""
     import time
-    for _ in range(120):
+    n = 0
+    while True:
         try:
             shred.shred_file(p)
         except Exception:
             pass
         if not p.exists():
             return
-        time.sleep(5)
+        n += 1
+        time.sleep(5 if n < 120 else 60)
 
 
 class PlayerDialog(QDialog):

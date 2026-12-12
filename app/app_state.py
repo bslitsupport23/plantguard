@@ -125,8 +125,11 @@ class AppState:
             pass
         last_ret = 0.0
         while not self._stop.wait(60):
-            self._flush_compliance()
-            if time.time() - last_ret > 3600:
+            try:                               # one failure must not end retention for good
+                self._flush_compliance()
+            except Exception:
+                log.exception("compliance flush failed")
+            if abs(time.time() - last_ret) > 3600:      # abs: a clock set back must not stop retention
                 last_ret = time.time()
                 try:
                     self.events.retention()
@@ -222,7 +225,10 @@ class AppState:
             self.alarms.relay.release()
         except Exception:
             pass
-        self._flush_compliance()
-        self.events.stop()
-        shred.wipe_dir_contents(TMP_DIR)
+        # every step on its own: one failure must not skip the final save or leave decrypted temp files
+        for step in (self._flush_compliance, self.events.stop, lambda: shred.wipe_dir_contents(TMP_DIR)):
+            try:
+                step()
+            except Exception:
+                log.exception("shutdown step failed")
         self.audit.append("app_exit")
