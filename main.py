@@ -255,7 +255,7 @@ def main():
     # every helper process (ffmpeg) ends automatically when the app ends - even after a crash
     if not winapi.kill_children_with_me():
         log.warning("could not create job object; helper processes are stopped manually on exit")
-    for tool in ("netsh.exe", "icacls.exe", "whoami.exe"):
+    for tool in ("netsh.exe", "icacls.exe", "whoami.exe", "w32tm.exe"):     # w32tm: clock-sync check (read only)
         guard.allow_executable(winapi.SYSTEM32 / tool)
     guard.allow_startfile_dir(paths.TMP_DIR)
     acl.restrict_to_user(paths.DATA_DIR)

@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
+from .. import i18n
 from .video import VideoCanvas
 
 SEV_BG = {"critical": "#b91c1c", "high": "#ea580c", "medium": "#ca8a04", "low": "#2563eb"}
@@ -96,7 +97,7 @@ class LiveTab(QWidget):
             return
         frame, _ts, seq = self.app.src.latest()
         alarms = self.app.events.active_alarms()
-        banner = (f"⚠  {alarms[0].label}" + (f"  —  {alarms[0].zone_name}" if alarms[0].zone_name else "")
+        banner = (f"⚠  {i18n.t(alarms[0].label)}" + (f"  —  {alarms[0].zone_name}" if alarms[0].zone_name else "")
                   + (f"   (+{len(alarms) - 1} more)" if len(alarms) > 1 else "")) if alarms else ""
         if banner != self.canvas.banner:                 # also while the camera is lost
             self.canvas.banner = banner
@@ -124,7 +125,7 @@ class LiveTab(QWidget):
                 [e.id + e.status for e in recent]:
             self.alerts.clear()
             for e in recent:
-                it = QListWidgetItem(f"{time.strftime('%H:%M:%S', time.localtime(e.ts))}  {e.label}"
+                it = QListWidgetItem(f"{time.strftime('%H:%M:%S', time.localtime(e.ts))}  {i18n.t(e.label)}"
                                      + (f" — {e.zone_name}" if e.zone_name else ""))
                 it.setData(Qt.ItemDataRole.UserRole, e.id + e.status)
                 it.setData(Qt.ItemDataRole.UserRole + 1, e.id)

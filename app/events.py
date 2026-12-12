@@ -38,13 +38,13 @@ SEV_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 _COLUMNS = ("id", "ts", "type", "label", "category", "severity", "zone_id", "zone_name", "track_id",
             "confidence", "detail", "box", "has_snap", "has_clip", "clip_id", "status", "comment",
-            "acted_at", "camera")
+            "acted_at", "camera", "legal_hold")
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, ts REAL NOT NULL, type TEXT NOT NULL, label TEXT, category TEXT, severity TEXT,
     zone_id TEXT, zone_name TEXT, track_id INTEGER, confidence REAL, detail TEXT, box TEXT,
     has_snap INTEGER DEFAULT 0, has_clip INTEGER DEFAULT 0, clip_id TEXT, status TEXT DEFAULT 'new',
-    comment TEXT DEFAULT '', acted_at REAL, camera TEXT DEFAULT ''
+    comment TEXT DEFAULT '', acted_at REAL, camera TEXT DEFAULT '', legal_hold INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS stats (day TEXT, metric TEXT, value REAL, PRIMARY KEY (day, metric));
@@ -72,6 +72,7 @@ class Event:
     comment: str
     acted_at: float | None
     camera: str
+    legal_hold: bool = False           # under inquiry: never deleted (retention, storage cap or operator)
 
     @property
     def stamp(self) -> str:
@@ -94,6 +95,10 @@ class EventDB:
         self._save_lock = threading.Lock()
         self._load()
         self.db.executescript(_SCHEMA)
+        # databases written before v2.3 have no legal_hold column
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(events)").fetchall()}
+        if "legal_hold" not in cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN legal_hold INTEGER DEFAULT 0")
 
     def _load(self):
         if not self.path:
@@ -185,6 +190,7 @@ class EventDB:
         for r in rows:
             d = dict(zip(_COLUMNS, r))
             d["has_snap"], d["has_clip"] = bool(d["has_snap"]), bool(d["has_clip"])
+            d["legal_hold"] = bool(d.get("legal_hold") or 0)
             out.append(Event(**d))
         return out
 
@@ -599,8 +605,22 @@ class EventManager:
         for eid in ids:
             self.set_status(eid, "seen")       # silenced, NOT confirmed as real (precision / tuner untouched)
 
-    def delete(self, eid: str, reason: str = "operator"):
+    def set_legal_hold(self, eid: str, on: bool, note: str = ""):
+        """Legal hold: the event and its evidence are kept until the hold is removed (inquiry, accident
+        case, RTI request). Retention, the storage cap and the Delete button all skip it."""
+        self.db.update(eid, legal_hold=1 if on else 0)
+        with self._lock:
+            for e in self.recent:
+                if e.id == eid:
+                    e.legal_hold = bool(on)
+        if self.audit:
+            self.audit.append("legal_hold_set" if on else "legal_hold_removed", event=eid, note=note[:200])
+
+    def delete(self, eid: str, reason: str = "operator") -> bool:
         ev = self.db.get(eid)
+        if ev is not None and ev.legal_hold:
+            log.info("event %s is on legal hold - not deleted (%s)", eid, reason)
+            return False
         with self._lock:
             self.recent = [e for e in self.recent if e.id != eid]
         if self.evidence:
@@ -623,6 +643,7 @@ class EventManager:
             self.audit.append("event_deleted", event=eid, reason=reason,
                               type=getattr(ev, "type", ""), severity=getattr(ev, "severity", ""),
                               ts=round(getattr(ev, "ts", 0.0), 1), status=getattr(ev, "status", ""))
+        return True
 
     # ------------------------------------------------------------ learning
     def teach(self, eid: str, label_: str) -> bool:
@@ -689,8 +710,8 @@ class EventManager:
         removed = 0
         if days > 0:
             for e in self.db.older_than(time.time() - days * 86400):
-                self.delete(e.id, reason="retention")
-                removed += 1
+                if self.delete(e.id, reason="retention"):          # False = legal hold
+                    removed += 1
         cap = float(self.s["max_storage_gb"]) * 1e9
         if self.evidence and cap > 0:
             old_first = sorted(self.db.older_than(time.time() + 86400), key=lambda x: x.ts)   # all, oldest first
@@ -719,6 +740,8 @@ class EventManager:
                 for e in ordered:
                     if size <= cap * 0.9:
                         break
+                    if e.legal_hold:
+                        continue
                     files = {self.evidence.path(e.id, p) for p in ("snap", "raw", "clip")}
                     files.add(self.evidence.path(e.clip_id or e.id, "clip"))
                     sizes = {f: f.stat().st_size for f in files if f.exists()}

@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "PlantGuard"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 FROZEN = bool(getattr(sys, "frozen", False))
 IS_WINDOWS = os.name == "nt"
 

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayo
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QVBoxLayout)
 
+from .. import i18n
 from ..security.vault import PIN_MAX, PIN_MIN, Vault, VaultError, pin_problem
 
 _ERR = "color:#e74c3c;"
@@ -96,7 +97,7 @@ class UnlockDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.setModal(True)
         lay = QVBoxLayout(self)
-        head = QLabel("🔒  Enter your PIN to unlock")
+        head = QLabel(i18n.t("🔒  Enter your PIN to unlock"))
         head.setStyleSheet("font-size:13pt; font-weight:600;")
         lay.addWidget(head)
         if reason:
@@ -113,10 +114,10 @@ class UnlockDialog(QDialog):
         self.msg.setWordWrap(True)
         lay.addWidget(self.msg)
         row = QHBoxLayout()
-        forgot = QPushButton("Forgot PIN…")
+        forgot = QPushButton(i18n.t("Forgot PIN…"))
         forgot.setFlat(True)
         forgot.clicked.connect(self._forgot)
-        self.btn = QPushButton("Unlock")
+        self.btn = QPushButton(i18n.t("Unlock"))
         self.btn.setDefault(True)
         self.btn.clicked.connect(self._try)
         row.addWidget(forgot)

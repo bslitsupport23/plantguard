@@ -119,6 +119,19 @@ Local alarm outputs.
 - `to_csv()`, `to_html()` (input to the PDF), `hourly_matrix()`.
 - Depends on: `engine.rules`.
 
+## `app/compliance.py`
+
+Helpers for Indian government / PSU use (docs/GOVT-DEPLOYMENT-CHECKLIST.md). No Qt, no network.
+
+- `file_hashes(paths)` -> `[(name, sha256, size)]`; `section63_certificate(e, files, organisation, version, fingerprint)`: plain-text BSA 2023 s.63 certificate **template** (Part A / Part B) with the hashes. Written next to every evidence export by `AlertsTab._export_files`.
+- `privacy_notice_html(...)`: bilingual CCTV / DPDP notice; every field is HTML-escaped. Printed to PDF by `SecurityTab._privacy_notice`.
+- `export_logs(dest_root, audit_file, log_dir, day)`: copies into `.PlantGuard-logs-<day>.partial`, writes `SHA256SUMS.txt`, renames to `PlantGuard-logs-<day>`; returns `None` if today's copy exists. Never deletes old copies. Called hourly by `AppState._maintenance` (so once a day) and by "Export logs now".
+- `clock_source()` runs `%SystemRoot%\System32\w32tm.exe /query /source` (allow-listed in the guard); `clock_unsynchronised()`; `ClockWatch.check()` compares wall-clock and monotonic time (jump > 120 s -> audit `clock_jump` + notice).
+
+## `app/i18n.py`
+
+English / Hindi labels (Rajbhasha). `HI` dict, `set_mode("bilingual" | "en")`, `t(text, sep=" / ")`. Used for navigation, tray, alerts buttons, statuses, severities, alarm names, the live banner and the unlock dialog. Event labels are stored in English; translation is display-only.
+
 ## `app/diagnostics.py`
 
 Support zip (`report.json`, `logs/app.log*`, `README.txt`).

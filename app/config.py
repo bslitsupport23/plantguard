@@ -103,9 +103,16 @@ DEFAULTS: dict = {
     "start_minimized": False,
     "start_with_windows": True,
     "theme": "dark",
+    "ui_language": "bilingual",         # en | bilingual (English / हिंदी) - Rajbhasha policy
+
+    # ---- Government / PSU compliance (docs/GOVT-DEPLOYMENT-CHECKLIST.md) ----
+    "organisation_name": "SAIL Bokaro Steel Plant",
+    "privacy_contact": "",              # grievance officer shown on the printed CCTV notice
+    "log_export_dir": "",               # local / USB folder: daily copy of audit + app logs ("" = off)
 }
 
 _SECURITY_RELEVANT = {"recordings_dir", "auto_lock_minutes", "lock_on_hide", "block_screen_capture",
+                      "log_export_dir",
                       "delete_after_days", "max_storage_gb", "source_type", "rtsp_url", "detect_ppe",
                       "detect_fire", "detect_smoke", "detect_pose", "detect_vehicles", "relay_modbus_host",
                       "global_ppe", "save_clips"}
@@ -220,6 +227,9 @@ class Settings:
             if problem:
                 self.rejected_dir = str(self._data["recordings_dir"])
                 self._data["recordings_dir"] = DEFAULTS["recordings_dir"]
+            if self._data.get("log_export_dir") and network_path_problem(str(self._data["log_export_dir"])):
+                self._data["log_export_dir"] = ""
+                self.tampered = True
             from .security import lan
             if self._data.get("rtsp_url") and lan.rtsp_problem(str(self._data["rtsp_url"])):
                 self._data["rtsp_url"] = ""
@@ -260,6 +270,10 @@ class Settings:
                 problem = lan.rtsp_problem(str(values["rtsp_url"]))
                 if problem:
                     raise ValueError(problem)
+            if values.get("log_export_dir"):
+                problem = network_path_problem(str(values["log_export_dir"]))
+                if problem:
+                    raise ValueError(f"Log export folder: {problem}")
             if values.get("relay_modbus_host"):
                 from .security import lan
                 if not lan.is_private_ipv4(str(values["relay_modbus_host"])):

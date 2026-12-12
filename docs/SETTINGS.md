@@ -115,6 +115,15 @@ This page lists every key of `app/config.py` `DEFAULTS`. Settings are stored in 
 | `start_with_windows` | bool | `True` | HKCU Run key with `--tray` | `main.main`, `SettingsTab._save` | Settings → App |
 | `theme` | str | `"dark"` | `dark`, `light` or `system` | `ui.theme.apply_theme` | Settings → App → Theme |
 
+## Government / PSU compliance (v2.4)
+
+| Key | Type | Default | Meaning | Used in | UI |
+|---|---|---|---|---|---|
+| `ui_language` | str | `"bilingual"` | `bilingual` (English / हिंदी for navigation, buttons, alarm names, statuses) or `en`. Applied at start | `i18n.set_mode` in `MainWindow.__init__` | Security → Government / PSU compliance |
+| `organisation_name` | str | `"SAIL Bokaro Steel Plant"` | Printed on the section 63 certificate and the CCTV notice | `compliance.section63_certificate`, `compliance.privacy_notice_html` | same |
+| `privacy_contact` | str | `""` | Grievance officer (DPDP) shown on the CCTV notice | `compliance.privacy_notice_html` | same |
+| `log_export_dir` | str | `""` | Local / USB folder for the daily copy of `audit.log` + `logs/` (CERT-In 180 days). `""` = off. Network paths are rejected (security-relevant key, audited) | `AppState.export_logs_now` | same |
+
 ## Per-zone parameters (`app/engine/zones.py` `KINDS[kind]["params"]`)
 
 These are not part of `DEFAULTS`. They are stored per zone in `zones.pgz` and edited in **Zones & rules → Rule settings**. `Zone.param(key)` falls back to the kind default and then to the code default.

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea,
+                               QFileDialog, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar,
+                               QComboBox, QPushButton, QScrollArea,
                                QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import paths
@@ -49,6 +50,7 @@ class SecurityTab(QWidget):
             ("lan", "Network"), ("fw", "Windows Firewall"), ("acl_data", "App data folder"),
             ("acl_vault", "Evidence folder"), ("ffmpeg", "ffmpeg integrity"),
             ("recovery", "Recovery key"), ("audit", "Audit log"), ("capture", "Screen-capture block"),
+            ("clock", "Clock sync (CERT-In)"), ("logs", "Log export (CERT-In)"),
         ]):
             dot, text = QLabel("●"), QLabel("checking…")
             text.setWordWrap(True)
@@ -118,6 +120,44 @@ class SecurityTab(QWidget):
         fl.addRow(self.chk_cap)
         fl.addRow(b_save)
         lay.addWidget(ls)
+
+        # ---------------- government / PSU compliance (docs/GOVT-DEPLOYMENT-CHECKLIST.md)
+        gc = QGroupBox("Government / PSU compliance  ·  सरकारी अनुपालन")
+        gf = QFormLayout(gc)
+        self.ed_org = QLineEdit(str(self.app.s["organisation_name"]))
+        self.ed_contact = QLineEdit(str(self.app.s["privacy_contact"]))
+        self.ed_contact.setPlaceholderText("Grievance officer: name, designation, phone / e-mail")
+        self.ed_logdir = QLineEdit(str(self.app.s["log_export_dir"]))
+        self.ed_logdir.setPlaceholderText("Local or USB folder, e.g. D:\\PlantGuard-logs (empty = off)")
+        b_logdir = QPushButton("Browse…")
+        b_logdir.clicked.connect(self._pick_logdir)
+        row = QHBoxLayout()
+        row.addWidget(self.ed_logdir, 1)
+        row.addWidget(b_logdir)
+        b_gsave = QPushButton("Save")
+        b_gsave.clicked.connect(self._save_compliance)
+        b_notice = QPushButton("Print CCTV / privacy notice (Hindi + English)…")
+        b_notice.clicked.connect(self._privacy_notice)
+        b_logs = QPushButton("Export logs now")
+        b_logs.clicked.connect(self._export_logs)
+        gf.addRow("Organisation:", self.ed_org)
+        gf.addRow("Privacy contact:", self.ed_contact)
+        gf.addRow("Daily log copy to:", row)
+        self.cb_lang = QComboBox()
+        self.cb_lang.addItem("English / हिंदी (bilingual - Rajbhasha)", "bilingual")
+        self.cb_lang.addItem("English only", "en")
+        self.cb_lang.setCurrentIndex(1 if self.app.s["ui_language"] == "en" else 0)
+        gf.addRow("Screen language (after restart):", self.cb_lang)
+        brow = QHBoxLayout()
+        for b in (b_gsave, b_notice, b_logs):
+            brow.addWidget(b)
+        gf.addRow(brow)
+        hint = QLabel("<small>Every evidence export also writes the SHA-256 of each file and a section 63 "
+                      "certificate template (Bharatiya Sakshya Adhiniyam, 2023). Use <b>Legal hold</b> in the "
+                      "Alerts tab for events under inquiry. Checklist: docs/GOVT-DEPLOYMENT-CHECKLIST.md</small>")
+        hint.setWordWrap(True)
+        gf.addRow(hint)
+        lay.addWidget(gc)
 
         note = QLabel(
             "<small><b>What this protects against:</b> someone copying the evidence folder, a stolen "
@@ -199,6 +239,19 @@ class SecurityTab(QWidget):
                                         "reset makes evidence unrecoverable.")
         self._set("capture", GOOD if a.s["block_screen_capture"] else WARN,
                   "On (Windows 10 2004+)" if a.s["block_screen_capture"] else "Off")
+        from .. import compliance
+        src = getattr(a, "clock_source", None)
+        if src is None:
+            self._set("clock", WARN, "Time source unknown (checked hourly). Windows Time must use the plant NTP "
+                                     "server synchronised to NIC / NPL.")
+        elif compliance.clock_unsynchronised(src):
+            self._set("clock", BAD, f"NOT synchronised ({src}). Point Windows Time to the plant NTP server "
+                                    "(synchronised to NIC / NPL).")
+        else:
+            self._set("clock", GOOD, f"Time source: {src}")
+        self._set("logs", GOOD if a.s["log_export_dir"] else WARN,
+                  f"Daily copy to {a.s['log_export_dir']}" if a.s["log_export_dir"] else
+                  "Off. CERT-In asks for 180 days of logs - set a local / USB folder below and archive it.")
         if not self._audit_checked:
             self._set("audit", GOOD, "Hash-chained (HMAC-SHA256). Press 'Verify audit log' to check.")
         warns = list(a.vault.get("warnings", []) or [])
@@ -328,3 +381,64 @@ class SecurityTab(QWidget):
         self.win.apply_capture_block()
         self.refresh()
         QMessageBox.information(self, "Lock settings", "Saved.")
+
+    # ---------------------------------------------------------------- compliance
+    def _pick_logdir(self):
+        d = QFileDialog.getExistingDirectory(self, "Daily log copy to", self.ed_logdir.text())
+        if d and not self.win.locked:
+            self.ed_logdir.setText(d)
+
+    def _save_compliance(self):
+        before = {k: self.app.s[k] for k in ("organisation_name", "privacy_contact", "log_export_dir", "ui_language")}
+        try:
+            changed = self.app.s.update({"organisation_name": self.ed_org.text().strip(),
+                                         "privacy_contact": self.ed_contact.text().strip(),
+                                         "log_export_dir": self.ed_logdir.text().strip(),
+                                         "ui_language": self.cb_lang.currentData() or "bilingual"})
+        except ValueError as e:
+            QMessageBox.warning(self, "Compliance", str(e))
+            return
+        if changed:
+            diff = "; ".join(f"{k}: {str(before[k])[:60]} -> {str(self.app.s[k])[:60]}" for k in changed)
+            self.app.audit.append("settings_changed", keys=",".join(changed), values=diff[:800])
+        self.refresh()
+        QMessageBox.information(self, "Compliance", "Saved." + (" The new screen language applies after a restart."
+                                                                 if "ui_language" in (changed or []) else ""))
+
+    def _privacy_notice(self):
+        from PySide6.QtCore import QMarginsF
+        from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
+        from .. import compliance
+        from ..config import network_path_problem
+        path, _ = QFileDialog.getSaveFileName(self, "Save CCTV / privacy notice", "PlantGuard-CCTV-notice.pdf",
+                                              "PDF (*.pdf)")
+        if not path or self.win.locked:
+            return
+        problem = network_path_problem(path)
+        if problem:
+            QMessageBox.warning(self, "Notice", problem)
+            return
+        s = self.app.s
+        doc = QTextDocument()
+        doc.setHtml(compliance.privacy_notice_html(str(s["organisation_name"]), str(s["camera_name"]),
+                                                   int(s["delete_after_days"]), str(s["privacy_contact"])))
+        writer = QPdfWriter(path)
+        writer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
+                                         QMarginsF(30, 30, 30, 30)))
+        (getattr(doc, "print_", None) or getattr(doc, "print"))(writer)
+        self.app.audit.append("privacy_notice_printed")
+        QMessageBox.information(self, "Notice", f"Saved {Path(path).name}. Have the wording approved by the law "
+                                                "department, then print and display it at every camera area.")
+
+    def _export_logs(self):
+        try:
+            out = self.app.export_logs_now(self.ed_logdir.text().strip() or None)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Logs", f"Could not copy the logs: {e}")
+            return
+        if out is None and not (self.ed_logdir.text().strip() or self.app.s["log_export_dir"]):
+            QMessageBox.information(self, "Logs", "Choose a folder first.")
+        elif out is None:
+            QMessageBox.information(self, "Logs", "Today's copy already exists.")
+        else:
+            QMessageBox.information(self, "Logs", f"Logs copied to {out}.")

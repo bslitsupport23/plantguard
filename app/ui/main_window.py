@@ -11,7 +11,8 @@ from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon, QKeySequence, QPa
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QLabel, QMainWindow, QMenu, QMessageBox, QStyle,
                                QSystemTrayIcon)
 
-from .. import branding
+from .. import branding, i18n
+from ..i18n import t
 from ..security import winapi
 from .alerts_tab import AlertsTab
 from .live_tab import LiveTab
@@ -76,6 +77,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app_state):
         super().__init__()
         self.app = app_state
+        i18n.set_mode(app_state.s["ui_language"])   # before any tab builds its labels
         self._base_title = f"{branding.PRODUCT} - {app_state.s['camera_name']}"
         self.locked = True
         self._unlocking = False
@@ -100,22 +102,23 @@ class MainWindow(QMainWindow):
         self.security_tab = SecurityTab(app_state, self)
         st = self.style()
         SP = QStyle.StandardPixmap
-        self.tabs.addTab(self.live_tab, st.standardIcon(SP.SP_MediaPlay), "Live")
-        self.tabs.addTab(self.alerts_tab, st.standardIcon(SP.SP_MessageBoxWarning), "Alerts")
-        self.tabs.addTab(self.zones_tab, st.standardIcon(SP.SP_FileDialogDetailedView), "Zones & rules")
-        self.tabs.addTab(self.reports_tab, st.standardIcon(SP.SP_FileDialogContentsView), "Reports")
-        self.tabs.addTab(self.settings_tab, st.standardIcon(SP.SP_ComputerIcon), "Settings")
+        nl = "\n"                                   # bilingual: Hindi on a second line in the narrow rail
+        self.tabs.addTab(self.live_tab, st.standardIcon(SP.SP_MediaPlay), t("Live", nl))
+        self.tabs.addTab(self.alerts_tab, st.standardIcon(SP.SP_MessageBoxWarning), t("Alerts", nl))
+        self.tabs.addTab(self.zones_tab, st.standardIcon(SP.SP_FileDialogDetailedView), t("Zones & rules", nl))
+        self.tabs.addTab(self.reports_tab, st.standardIcon(SP.SP_FileDialogContentsView), t("Reports", nl))
+        self.tabs.addTab(self.settings_tab, st.standardIcon(SP.SP_ComputerIcon), t("Settings", nl))
         shield = st.standardIcon(SP.SP_VistaShield)
         if shield.isNull() or not shield.availableSizes():
             shield = st.standardIcon(SP.SP_DialogApplyButton)
-        self.tabs.addTab(self.security_tab, shield, "Security")
+        self.tabs.addTab(self.security_tab, shield, t("Security", nl))
         self.setCentralWidget(self.tabs)
-        self.tabs.add_footer_button("Help  (F1)", self.show_help, icon=st.standardIcon(SP.SP_DialogHelpButton))
-        self.tabs.add_footer_button("About", self.show_about, icon=st.standardIcon(SP.SP_MessageBoxInformation))
-        self.tabs.add_footer_button("Support report…", self.export_support_report,
+        self.tabs.add_footer_button(t("Help  (F1)", nl), self.show_help, icon=st.standardIcon(SP.SP_DialogHelpButton))
+        self.tabs.add_footer_button(t("About", nl), self.show_about, icon=st.standardIcon(SP.SP_MessageBoxInformation))
+        self.tabs.add_footer_button(t("Support report…", nl), self.export_support_report,
                                     "Logs + system info for IT - never evidence or keys",
                                     icon=st.standardIcon(SP.SP_FileDialogContentsView))
-        self.tabs.add_footer_button("Lock  (Ctrl+L)", lambda: self.lock("manual"),
+        self.tabs.add_footer_button(t("Lock  (Ctrl+L)", nl), lambda: self.lock("manual"),
                                     icon=QIcon(_tray_pixmap(False, True)))
 
         self._setup_statusbar()
@@ -267,13 +270,13 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip(branding.PRODUCT)
         menu = QMenu(self)                  # parented + referenced: never garbage-collected
         self._tray_menu = menu
-        a_show = QAction("Open (PIN)", self)
+        a_show = QAction(t("Open (PIN)"), self)
         a_show.triggered.connect(lambda: self.show_unlocked())
-        a_lock = QAction("Lock now", self)
+        a_lock = QAction(t("Lock now"), self)
         a_lock.triggered.connect(lambda: self.lock("manual"))
-        a_mute = QAction("Silence siren 5 min", self)
+        a_mute = QAction(t("Silence siren 5 min"), self)
         a_mute.triggered.connect(self._silence_siren)
-        a_quit = QAction("Quit", self)
+        a_quit = QAction(t("Quit"), self)
         a_quit.triggered.connect(self._quit_app)
         for a in (a_show, a_lock, a_mute):
             menu.addAction(a)

@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ffmpeg_util
+from . import compliance, ffmpeg_util
 from .alarm import AlarmOutputs
 from .config import Settings
 from .engine.pipeline import Engine
@@ -68,6 +68,9 @@ class AppState:
         self._stop = threading.Event()
         guard.set_block_callback(self._on_guard_block)
         self._blocked_logged = 0
+        self._clock_watch = compliance.ClockWatch()
+        self.clock_source: str | None = None
+        self._clock_warned = False
 
     # ------------------------------------------------------------ network policy
     def apply_network_policy(self):
@@ -124,17 +127,66 @@ class AppState:
         except Exception:
             pass
         last_ret = 0.0
+        last_hourly = 0.0
+        self.check_clock_sync()
         while not self._stop.wait(60):
             try:                               # one failure must not end retention for good
                 self._flush_compliance()
             except Exception:
                 log.exception("compliance flush failed")
+            try:
+                self._check_clock_jump()
+            except Exception:
+                log.exception("clock check failed")
             if abs(time.time() - last_ret) > 3600:      # abs: a clock set back must not stop retention
                 last_ret = time.time()
                 try:
                     self.events.retention()
                 except Exception:
                     log.exception("retention failed")
+            if time.monotonic() - last_hourly > 3600:
+                last_hourly = time.monotonic()
+                for job in (self.export_logs_now, self.check_clock_sync):
+                    try:
+                        job()
+                    except Exception:
+                        log.exception("%s failed", getattr(job, "__name__", "job"))
+
+    # ------------------------------------------------------------ compliance (CERT-In)
+    def _check_clock_jump(self):
+        jump = self._clock_watch.check()
+        if jump:
+            self.audit.append("clock_jump", seconds=round(jump))
+            self.notice(f"The PC clock jumped {'forward' if jump > 0 else 'back'} by {abs(jump) / 60:.0f} min. "
+                        "Event times around this moment may be wrong - check the time synchronisation.")
+
+    def check_clock_sync(self):
+        """CERT-In: clocks must be synchronised (NIC / NPL or an internal server traceable to them)."""
+        src = compliance.clock_source()
+        self.clock_source = src
+        bad = compliance.clock_unsynchronised(src)
+        if bad and not self._clock_warned:
+            self._clock_warned = True
+            self.audit.append("clock_not_synchronised", source=(src or "")[:80])
+            self.notice("The PC clock is not synchronised with a time server. Point Windows Time to the plant "
+                        "NTP server (synchronised to NIC / NPL) - see the Security tab.")
+        elif not bad:
+            self._clock_warned = False
+
+    def export_logs_now(self, folder: str | None = None) -> Path | None:
+        """Daily copy of audit + app logs to the configured local / USB folder (CERT-In: 180 days)."""
+        from .config import network_path_problem
+        from .paths import AUDIT_FILE, LOG_DIR
+        folder = folder or str(self.s["log_export_dir"] or "")
+        if not folder:
+            return None
+        problem = network_path_problem(folder)
+        if problem:
+            raise ValueError(problem)
+        out = compliance.export_logs(Path(folder), AUDIT_FILE, LOG_DIR)
+        if out is not None:
+            self.audit.append("logs_exported", folder=str(out)[:200])
+        return out
 
     # ------------------------------------------------------------ operator feedback
     def mark_false_alarm(self, eid: str, comment: str | None = None) -> bool:

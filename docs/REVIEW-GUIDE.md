@@ -537,6 +537,22 @@ Review these first if you already reviewed v2.2. The reasons are in [SECURITY-RE
 | `app/ui/player.py` | `_shred_retry`, `_external_started` | Temp clip shredded until it is gone; external player opened once | |
 | `tests/test_review_round3.py` | - | Regression tests for this round | Runs in CI |
 
+### 5.8 Added in v2.4.0 (government / PSU compliance, GOVT-DEPLOYMENT-CHECKLIST.md section 7)
+
+| File | Function | What to check | Expected |
+|---|---|---|---|
+| `app/compliance.py` | `file_hashes`, `section63_certificate` | Hashes computed from the files actually written by this export | Same digest as `certutil -hashfile <file> SHA256` |
+| `app/compliance.py` | `privacy_notice_html` | Every user field passes `html.escape` | No markup from Settings reaches the QTextDocument |
+| `app/compliance.py` | `export_logs` | `.partial` folder + `os.replace`; never deletes; refuses nothing itself | A crash leaves no half folder named as complete |
+| `app/compliance.py` | `clock_source`, `ClockWatch` | `w32tm.exe` from System32 only, allow-listed in `main.py`; no window (`CREATE_NO_WINDOW`) | Only reads the time configuration, no network |
+| `app/events.py` | `EventDB.__init__`, `set_legal_hold`, `delete`, `retention` | Column migration for old DBs; held events skipped by retention, storage cap and Delete | `delete()` returns False for a held event |
+| `app/app_state.py` | `_maintenance`, `export_logs_now`, `check_clock_sync`, `_check_clock_jump` | Each job in its own try/except; network folder refused | One failure does not stop retention |
+| `app/config.py` | `load`, `update` | `log_export_dir` on a network path is rejected / reset | Security-relevant key, audited |
+| `app/i18n.py` | `t`, `set_mode` | Display only: stored labels, audit and reports stay English | Unknown text returns unchanged |
+| `app/ui/alerts_tab.py` | `_export_files`, `_hold` | Certificate written next to the export; hold needs a reference and the app unlocked | Delete disabled while held |
+| `app/ui/security_tab.py` | `_save_compliance`, `_privacy_notice`, `_export_logs` | Diff audited; PDF not on a network drive | |
+| `tests/test_compliance.py` | - | Tests for all of the above (no Qt except one skip-able check) | Runs in CI |
+
 ## 6. How to test what you reviewed
 
 **Automatic (no camera needed)**

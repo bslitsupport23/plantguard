@@ -26,7 +26,7 @@ This page describes the controls as they are implemented in `app/security/*`, `a
 | `socket.connect`, `socket.sendto` | Allowed only if the address is an allow-listed IP **and** the port is in `_lan_ports[ip]` (`None` = any port) |
 | `socket.getaddrinfo` | Allowed only for a literal allow-listed IP. All other name resolution is blocked |
 | `socket.bind`, `sendmsg`, `gethostbyname/addr`, `getnameinfo`, `getservbyname`, `urllib.Request`, `http.client.connect`, ftplib, smtplib, poplib, imaplib, nntplib, telnetlib | Always blocked |
-| `subprocess.Popen` | Allowed only for executables registered with `allow_executable`: the verified `bin/ffmpeg.exe`, and `System32\netsh.exe`, `icacls.exe` and `whoami.exe`. The check is by normalised path or `os.path.samestat`. On success it sets a one-shot `popen_ok` flag for the thread |
+| `subprocess.Popen` | Allowed only for executables registered with `allow_executable`: the verified `bin/ffmpeg.exe`, and `System32\netsh.exe`, `icacls.exe`, `whoami.exe` and `w32tm.exe` (read-only `/query /source` for the clock-sync check). The check is by normalised path or `os.path.samestat`. On success it sets a one-shot `popen_ok` flag for the thread |
 | `_winapi.CreateProcess` | Allowed only right after an allowed `Popen` on the same thread. Direct `_winapi` and `multiprocessing` launches are blocked |
 | `os.system`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `pty.spawn` | Blocked |
 | `ctypes.dlopen` | Blocked for names containing ws2_32, wsock32, winhttp, wininet, urlmon, mswsock, dnsapi, iphlpapi, wsnmp32, rasapi32, libcurl or libssl |

@@ -23,7 +23,7 @@ Video of identifiable workers (faces, body, location, time) is **digital persona
 | # | What to ensure | PlantGuard today | Action |
 |---|---|---|---|
 | 1.1 | **Lawful ground.** Workplace safety monitoring usually relies on "legitimate uses" for employment purposes (section 7). Confirm this with the legal department. | - | Legal opinion on record |
-| 1.2 | **Notice.** Workers, contractors and visitors must be told what is recorded, why, how long it is kept, and whom to contact. | ❌ | CCTV/AI signage at every camera area; a notice in Hindi + English; a clause in contractor and gate-pass terms |
+| 1.2 | **Notice.** Workers, contractors and visitors must be told what is recorded, why, how long it is kept, and whom to contact. | ⚠️ Security tab prints a bilingual notice (PDF) with retention and grievance officer filled in | Law department approves the wording. CCTV/AI signage at every camera area; a notice in Hindi + English; a clause in contractor and gate-pass terms |
 | 1.3 | **Purpose limitation.** Use the footage only for safety. It must not be used for attendance, productivity scoring or discipline unless that is separately decided and notified. | ✅ Only safety rules; no face recognition, no identity | Write the purpose in the SOP |
 | 1.4 | **Data minimisation and retention.** Keep data only as long as the purpose needs. | ⚠️ Default retention is 90 days (`delete_after_days`) plus a storage cap. Only event clips are kept, not continuous recording | The organisation fixes the retention period in writing and sets it in Settings |
 | 1.5 | **Security safeguards** (reasonable safeguards; the Rules list encryption, access control, logs and backups). | ✅ AES-256-GCM, PIN + lockout, hash-chained audit log, offline guard, secure delete | Keep the recovery key in safe custody (two-person rule) |
@@ -38,7 +38,7 @@ The commencement dates of the DPDP Rules are phased. Check which obligations are
 
 | # | What to ensure | PlantGuard today | Action |
 |---|---|---|---|
-| 2.1 | **CERT-In Directions (28 April 2022):** report cyber incidents within **6 hours**; keep ICT logs for **180 days** within India; **sync clocks** to NTP of NIC / NPL or a server traceable to them. | ⚠️ The app is offline and uses the Windows clock. The audit log is permanent. `app.log` rotates (about 8 MB in total) and does not reach 180 days | Point the plant PC to the internal NTP server (synced to NIC/NPL). Archive `audit.log` and `logs/` to the plant log server. Add PlantGuard to the incident-reporting SOP |
+| 2.1 | **CERT-In Directions (28 April 2022):** report cyber incidents within **6 hours**; keep ICT logs for **180 days** within India; **sync clocks** to NTP of NIC / NPL or a server traceable to them. | ⚠️ The app is offline and uses the Windows clock; it warns (and audits) when the clock jumps or is not synchronised. The audit log is permanent. `app.log` rotates, but a daily copy of both goes to `log_export_dir` (local / USB) | Point the plant PC to the internal NTP server (synced to NIC/NPL). Set the log export folder and have IT move the copies to the plant log server for at least 180 days. Add PlantGuard to the incident-reporting SOP |
 | 2.2 | **CERT-In "Guidelines on Information Security Practices for Government Entities" (2023)** and the organisation's IT policy: asset inventory, approved software only, patching, endpoint protection, USB control, CISO sign-off. | ⚠️ | Register PlantGuard.exe and the PC as assets. Keep a supported, patched Windows. Get the app added to the approved-software list |
 | 2.3 | **Security audit / VAPT by a CERT-In empanelled auditor** before go-live (normally required for government applications). | ❌ No external audit done (see TECH-STACK.md section 6) | Commission the audit. Give the auditor the docs folder and the source |
 | 2.4 | **Cyber Crisis Management Plan (CCMP)** of the ministry / CPSE. | - | Add the system to the CCMP |
@@ -71,16 +71,16 @@ The commencement dates of the DPDP Rules are phased. Check which obligations are
 
 | # | What to ensure | PlantGuard today | Action |
 |---|---|---|---|
-| 5.1 | **Electronic evidence in inquiries and courts:** Bharatiya Sakshya Adhiniyam, 2023, **section 63**. A certificate in the prescribed form, including the **hash** of the electronic record, must accompany it (this replaced section 65B of the Evidence Act). | ⚠️ Exports include the event details; files are verifiable inside the vault; the audit log proves the export | Add a **SHA-256 of each exported file** to the export text file (small change, see "Gaps in the app" below). Prepare the section 63 certificate template with the legal department |
+| 5.1 | **Electronic evidence in inquiries and courts:** Bharatiya Sakshya Adhiniyam, 2023, **section 63**. A certificate in the prescribed form, including the **hash** of the electronic record, must accompany it (this replaced section 65B of the Evidence Act). | ⚠️ Every export writes the SHA-256 of each file (in the `.txt` and the audit log) and a section 63 certificate **template** | Legal department checks the template against the prescribed form; the officer in lawful control completes and signs Part A (and an expert Part B where required) |
 | 5.2 | **Chain of custody.** | ✅ Hash-chained audit log: who exported what and when | Keep an export register signed by the officer |
 | 5.3 | **RTI Act, 2005.** Footage and reports may be requested. Sections 8(1)(g)/(j) (safety, privacy) may apply. | ⚠️ Face blur for snapshots | PIO procedure for footage requests |
-| 5.4 | **Record retention.** The organisation's record-retention schedule (Public Records Act, 1993 for government records; internal schedule for CPSEs) and any pending inquiry or accident case. | ⚠️ Automatic deletion after `delete_after_days` | **Stop automatic deletion** for events under inquiry: export them, or raise the retention, before they expire |
+| 5.4 | **Record retention.** The organisation's record-retention schedule (Public Records Act, 1993 for government records; internal schedule for CPSEs) and any pending inquiry or accident case. | ⚠️ Automatic deletion after `delete_after_days`; **Legal hold** (Alerts tab) keeps an event from retention, the storage cap and Delete | Put events under inquiry on legal hold the same day, and also export them. Fix the retention period in writing |
 
 ## 6. Government office norms
 
 | # | What to ensure | PlantGuard today | Action |
 |---|---|---|---|
-| 6.1 | **Official Language (Rajbhasha) policy:** software used in central government offices should be **bilingual (Hindi + English)**. | ❌ UI is English only (the docs have Hindi summaries) | Add a Hindi UI translation (Qt translation files) before go-live, or obtain an exemption |
+| 6.1 | **Official Language (Rajbhasha) policy:** software used in central government offices should be **bilingual (Hindi + English)**. | ⚠️ Bilingual (English / हिंदी) navigation, buttons, alarm names and statuses (default); help texts, dialogs and reports are English | Rajbhasha cell checks `app/i18n.py`; decide whether the remaining English-only screens need translation or an exemption |
 | 6.2 | **Accessibility (GIGW 3.0 / RPwD Act 2016)** for government digital services. | ⚠️ Standard Qt widgets, keyboard shortcuts, dark and light themes (no screen-reader testing done) | Check with the IT department whether it applies to an internal desktop tool |
 | 6.3 | **Use of open-source software.** The Government of India open-source policy prefers OSS; licences must be honoured. | ✅ Permissive / LGPL libraries; the GPL ffmpeg runs as a separate process, and its licence and source offer ship with the exe | Keep THIRD-PARTY-NOTICES.txt with the installation |
 | 6.4 | **Ownership, source code and maintenance.** | ⚠️ Private GitHub repository | Decide in writing who owns the code, where the source escrow is kept, who maintains it and patches CVEs, and the support period. Keep a copy of the source and build on the organisation's own systems |
@@ -89,14 +89,14 @@ The commencement dates of the DPDP Rules are phased. Check which obligations are
 
 ## 7. Gaps in the app worth closing before go-live
 
-These are small changes that make the checklist easier to meet:
+All six were added in v2.4 (tests: `tests/test_compliance.py`). What is still needed from the organisation is in the right-hand column of each row above.
 
-1. **Hash of every exported file** (SHA-256) written into the export `.txt`, plus a section 63 certificate template. *(5.1)*
-2. **Hindi UI** with a language switch. *(6.1)*
-3. **Printable privacy notice** (Hindi + English), with retention and contact fields filled in from Settings. *(1.2)*
-4. **"Legal hold" flag** on an event, which retention never deletes. *(5.4)*
-5. **Log export** for the CERT-In 180-day retention: copy `audit.log` and `app.log` to an approved folder on a schedule. *(2.1)*
-6. **Clock check:** a warning when the PC clock jumps or is not synchronised. *(2.1)*
+1. ✅ **Hash of every exported file** (SHA-256) in the export `.txt`, the `evidence_exported` audit entry, and a `-section63-certificate.txt` **template** next to every export. The law department must check it against the form in the Schedule to the Adhiniyam. *(5.1)*
+2. ✅ **Bilingual UI** (English / हिंदी) for navigation, tray, alerts buttons, statuses, severities, all alarm names, the live banner and the unlock dialog; switch in Security → Government / PSU compliance. Help texts, dialogs, reports and logs stay in English. The Rajbhasha cell must check the translations (`app/i18n.py`). *(6.1)*
+3. ✅ **Printable CCTV / privacy notice** (Hindi + English) as PDF, filled in from organisation, camera, retention and grievance officer. Wording to be approved by the law department. *(1.2)*
+4. ✅ **Legal hold** on an event (Alerts tab, with a reference, audited): retention, the storage cap and Delete all skip it. *(5.4)*
+5. ✅ **Log export**: once a day `audit.log` + `logs/` are copied to the configured local / USB folder with `SHA256SUMS.txt`; old copies are never deleted by the app. Network folders are refused, so a copy to the plant log server must be done by IT from that folder. *(2.1)*
+6. ✅ **Clock check**: warning + audit entry when the clock jumps by more than 2 minutes, and when Windows Time runs from the local CMOS clock (not synchronised). Shown in Security → status. *(2.1)*
 
 ## 8. Sign-off sheet (fill in before go-live)
 

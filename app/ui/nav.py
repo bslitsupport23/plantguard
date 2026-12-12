@@ -69,8 +69,8 @@ class SideNav(QWidget):
     # ---- QTabWidget-compatible API
     def addTab(self, widget, icon, text):
         self.stack.addWidget(widget)
-        it = QListWidgetItem(icon, "  " + text)
-        it.setSizeHint(QSize(180, 42))
+        it = QListWidgetItem(icon, "  " + text.replace("\n", "\n  "))
+        it.setSizeHint(QSize(180, 54 if "\n" in text else 42))   # bilingual labels use two lines
         self.list.addItem(it)
         if self.list.count() == 1:
             self.list.setCurrentRow(0)
